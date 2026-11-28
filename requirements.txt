@@ -1,0 +1,4 @@
+# Firmware build and the scripts in tools/ (aioesphomeapi comes with esphome)
+esphome==2026.10.2
+# Only for tools/ble_scan.py and tools/ble_prov_probe.py (BLE from the computer)
+bleak>=3.0

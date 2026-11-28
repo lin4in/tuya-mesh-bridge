@@ -1,0 +1,162 @@
+# ESPHome node: BLE Mesh bridge for Tuya SIG-mesh lights -> Sprut.Hub (ESPHome native API)
+# Target: ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM).
+#
+# Build:   esphome compile tuya-mesh.yaml        (needs secrets.yaml next to this file)
+# Flash:   esphome run tuya-mesh.yaml --device /dev/cu.usbmodemXXXX   (later: --device tuya-mesh-bridge.local)
+#
+# Light slots are fixed at build time. A newly provisioned light takes the first
+# free slot; unassigned slots stay "unavailable" in Sprut.Hub.
+
+esphome:
+  name: tuya-mesh-bridge
+  friendly_name: Tuya Mesh Bridge
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+# ESP32-S3-N16R8: 8 MB octal PSRAM (GPIO35-37 are used by it, keep them free).
+psram:
+  mode: octal
+  speed: 80MHz
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+logger:
+  level: DEBUG
+  hardware_uart: USB_SERIAL_JTAG   # logs over the native USB port
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:                      # fallback access point if the network is not found
+    ssid: "tuya-mesh-fallback"
+    password: !secret ota_password
+
+api:
+  encryption:
+    key: !secret api_key        # paste the same key into Sprut.Hub's ESPHome controller
+  actions:                      # same as the "Slot command" field, for scripts (tools/)
+    - action: slot_command
+      variables:
+        command: string
+      then:
+        - lambda: 'id(mesh)->slot_command(command);'
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+time:                      # Tuya lamps ask for the time after pairing (see tuya_mesh_core.c)
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Moscow
+
+tuya_mesh:
+  id: mesh
+  led: status_led            # pairing indicator, off when idle
+  led_brightness: 8%
+  status:
+    name: "Mesh status"
+  unprovisioned:
+    name: "Last unprovisioned device"
+  slots:
+    name: "Slots"              # "1=0x0005 6A:6A, 2=0x0025 32:6D, ...": slot = mesh address, end of the lamp MAC
+
+# MAC to provision. Read it from "Last unprovisioned device", paste it here, press the button.
+# Lamps already in a slot are skipped, so old MACs left in the field do no harm.
+text:
+  - platform: template
+    id: provision_mac
+    name: "Provision MAC"
+    mode: text
+    max_length: 150   # up to 8 MACs separated by space or comma
+    optimistic: true
+    restore_value: true      # keep the MAC across reboots
+  # Slot commands, several separated by ";":
+  #   5=0x0028 [MAC]  put the lamp with mesh address 0x0028 into slot 5 (moves it if it is in another slot)
+  #   free 5          free slot 5; the lamp stays paired and "5=ADDR" puts it back
+  #   reset 5         reset the lamp over the mesh (it goes back to pairing mode) and free slot 5
+  - platform: template
+    id: slot_cmd
+    name: "Slot command"
+    mode: text
+    max_length: 200
+    optimistic: true
+
+button:
+  - platform: template
+    name: "Start provisioning"
+    on_press:
+      - lambda: 'id(mesh)->provision(id(provision_mac).state);'
+  - platform: template
+    name: "Cancel provisioning"
+    on_press:
+      - lambda: 'id(mesh)->cancel_provisioning();'
+  - platform: template
+    name: "Run slot command"
+    on_press:
+      - lambda: 'id(mesh)->slot_command(id(slot_cmd).state);'
+
+light:
+  # Onboard RGB LED (WS2812). GPIO48 on DevKitC-1 v1.0, GPIO38 on v1.1.
+  - platform: esp32_rmt_led_strip
+    id: status_led
+    internal: true           # not shown in Sprut.Hub
+    pin: GPIO48
+    num_leds: 1
+    chipset: WS2812
+    rgb_order: GRB
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 0s
+    effects:
+      - pulse:
+          name: "Waiting"    # slow pulse: waiting for the light in the provisioning window
+          transition_length: 0.8s
+          update_interval: 1.6s
+      - pulse:
+          name: "Busy"       # fast pulse: provisioning / configuring
+          transition_length: 0.15s
+          update_interval: 0.3s
+  - platform: tuya_mesh
+    name: "Light 1"
+    slot: 1
+  - platform: tuya_mesh
+    name: "Light 2"
+    slot: 2
+  - platform: tuya_mesh
+    name: "Light 3"
+    slot: 3
+  - platform: tuya_mesh
+    name: "Light 4"
+    slot: 4
+  - platform: tuya_mesh
+    name: "Light 5"
+    slot: 5
+  - platform: tuya_mesh
+    name: "Light 6"
+    slot: 6
+  - platform: tuya_mesh
+    name: "Light 7"
+    slot: 7
+  - platform: tuya_mesh
+    name: "Light 8"
+    slot: 8
+  - platform: tuya_mesh
+    name: "Light 9"
+    slot: 9
+  - platform: tuya_mesh
+    name: "Light 10"
+    slot: 10
+  - platform: tuya_mesh
+    name: "Light 11"
+    slot: 11
+  - platform: tuya_mesh
+    name: "Light 12"
+    slot: 12
