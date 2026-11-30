@@ -1,5 +1,6 @@
 #include "web_logic.h"
 
+#include <cstdio>
 #include <cstring>
 
 namespace esphome::tuya_mesh::weblogic {
@@ -208,6 +209,274 @@ LogSlice LogRing::read(uint32_t after, size_t max_bytes) const {
     s.lines.push_back(std::move(line));
   }
   return s;
+}
+
+
+/* ---------------------------------------------------------------------- actions */
+static bool parse_slot(const std::string &s, uint8_t &out) {
+  if (s.empty() || s.size() > 2) return false;
+  unsigned v = 0;
+  for (char c : s) {
+    if (c < '0' || c > '9') return false;
+    v = v * 10 + static_cast<unsigned>(c - '0');
+  }
+  if (v < 1 || v > SLOTS) return false;
+  out = static_cast<uint8_t>(v);
+  return true;
+}
+
+static int hex_digit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// Unicast lamp address: "0x002C" or "2c"; 0x0001 is the board itself.
+static bool parse_addr(const std::string &s, uint16_t &out) {
+  size_t i = (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) ? 2 : 0;
+  if (s.size() == i || s.size() - i > 4) return false;
+  unsigned v = 0;
+  for (; i < s.size(); i++) {
+    const int d = hex_digit(s[i]);
+    if (d < 0) return false;
+    v = v * 16 + static_cast<unsigned>(d);
+  }
+  if (v < 0x0002 || v > 0x7FFF) return false;
+  out = static_cast<uint16_t>(v);
+  return true;
+}
+
+static bool parse_mac(const std::string &s, uint8_t mac[6]) {
+  if (s.size() != 17) return false;
+  for (size_t k = 0; k < 6; k++) {
+    const int hi = hex_digit(s[k * 3]), lo = hex_digit(s[k * 3 + 1]);
+    if (hi < 0 || lo < 0 || (k < 5 && s[k * 3 + 2] != ':')) return false;
+    mac[k] = static_cast<uint8_t>(hi * 16 + lo);
+  }
+  return true;
+}
+
+static std::string mac_str(const uint8_t m[6]) {
+  char b[18];
+  snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+  return b;
+}
+
+// 1..8 MACs separated by commas, spaces, semicolons or line breaks -> "AA:..,BB:.." in upper case.
+static bool parse_macs(const std::string &s, std::string &out) {
+  out.clear();
+  int n = 0;
+  size_t i = 0;
+  while (i < s.size()) {
+    while (i < s.size() && strchr(", ;\r\n\t", s[i]) != nullptr) i++;
+    if (i >= s.size()) break;
+    size_t end = i;
+    while (end < s.size() && strchr(", ;\r\n\t", s[end]) == nullptr) end++;
+    uint8_t mac[6];
+    if (!parse_mac(s.substr(i, end - i), mac) || ++n > 8) return false;
+    if (!out.empty()) out += ',';
+    out += mac_str(mac);
+    i = end;
+  }
+  return n > 0;
+}
+
+bool parse_request(const Param &get, Request &out, std::string &error) {
+  static const struct {
+    const char *name;
+    Act act;
+  } NAMES[] = {{"provision", Act::PROVISION}, {"cancel", Act::CANCEL},   {"assign", Act::ASSIGN},
+               {"move", Act::MOVE},           {"free", Act::FREE},       {"reset", Act::RESET},
+               {"forget", Act::FORGET},       {"reset_node", Act::RESET_NODE}, {"delete_node", Act::DELETE_NODE},
+               {"light", Act::LIGHT},         {"blink", Act::BLINK}};
+  out = Request{};
+  const std::string action = get("action");
+  bool known = false;
+  for (const auto &n : NAMES)
+    if (action == n.name) {
+      out.act = n.act;
+      known = true;
+    }
+  if (!known) {
+    error = "unknown action '" + action + "'";
+    return false;
+  }
+  const Act a = out.act;
+  const bool needs_slot = a == Act::ASSIGN || a == Act::MOVE || a == Act::FREE || a == Act::RESET ||
+                          a == Act::FORGET || a == Act::LIGHT || a == Act::BLINK;
+  if (needs_slot && !parse_slot(get("slot"), out.slot)) {
+    error = "bad slot: use 1..12";
+    return false;
+  }
+  if (a == Act::MOVE) {
+    if (!parse_slot(get("to"), out.to)) {
+      error = "bad target slot: use 1..12";
+      return false;
+    }
+    if (out.to == out.slot) {
+      error = "the target slot is the same slot";
+      return false;
+    }
+  }
+  if ((a == Act::ASSIGN || a == Act::RESET_NODE || a == Act::DELETE_NODE) && !parse_addr(get("addr"), out.addr)) {
+    error = "bad mesh address: use 0x0002..0x7FFF";
+    return false;
+  }
+  if (a == Act::ASSIGN) {
+    const std::string mac = get("mac");
+    out.has_mac = !mac.empty();
+    if (out.has_mac && !parse_mac(mac, out.mac)) {
+      error = "bad MAC: six hex pairs separated by ':'";
+      return false;
+    }
+  }
+  if (a == Act::PROVISION && !parse_macs(get("macs"), out.macs)) {
+    error = "bad MAC list: 1 to 8 MACs";
+    return false;
+  }
+  if (a == Act::LIGHT) {
+    const std::string on = get("on");
+    if (on != "0" && on != "1") {
+      error = "on must be 0 or 1";
+      return false;
+    }
+    out.on = on == "1";
+  }
+  return true;
+}
+
+const char *refuse_reason(const Request &r, const uint16_t slot_addr[SLOTS], bool pairing, bool slot_lamp_advertising) {
+  if (pairing && r.act != Act::CANCEL) return "pairing is running: wait for it or cancel it";
+  const bool slot_free = r.slot < 1 || r.slot > SLOTS || slot_addr[r.slot - 1] == 0;
+  switch (r.act) {
+    case Act::FREE:
+    case Act::RESET:
+    case Act::LIGHT:
+    case Act::BLINK:
+    case Act::MOVE:
+      return slot_free ? "the slot is free" : nullptr;
+    case Act::FORGET:
+      if (slot_free) return "the slot is free";
+      return slot_lamp_advertising ? nullptr : "the lamp in this slot is not in pairing mode";
+    case Act::ASSIGN:
+      return slot_free ? nullptr : "the slot is taken: free it or move its lamp first";
+    case Act::RESET_NODE:
+    case Act::DELETE_NODE:
+      for (size_t i = 0; i < SLOTS; i++)
+        if (slot_addr[i] == r.addr) return "the lamp is in a slot: free the slot first";
+      return nullptr;
+    default:
+      return nullptr;
+  }
+}
+
+/* ---------------------------------------------------------------------- Blinker */
+static constexpr Blinker::Step::Kind BLINK_STEPS[] = {Blinker::Step::OFF, Blinker::Step::ON,  Blinker::Step::OFF,
+                                                      Blinker::Step::ON,  Blinker::Step::OFF, Blinker::Step::ON,
+                                                      Blinker::Step::RESTORE};
+
+bool Blinker::start(uint8_t slot, uint32_t now_ms) {
+  if (slot < 1 || slot > SLOTS || this->b_[slot - 1].active) return false;
+  this->b_[slot - 1] = B{true, 0, now_ms};
+  return true;
+}
+
+bool Blinker::poll(uint32_t now_ms, Step &out) {
+  for (size_t i = 0; i < SLOTS; i++) {
+    B &b = this->b_[i];
+    if (!b.active || static_cast<int32_t>(now_ms - b.due_ms) < 0) continue;
+    out.slot = static_cast<uint8_t>(i + 1);
+    out.kind = BLINK_STEPS[b.index++];
+    b.due_ms += STEP_MS;
+    if (b.index >= sizeof(BLINK_STEPS) / sizeof(BLINK_STEPS[0])) b.active = false;
+    return true;
+  }
+  return false;
+}
+
+/* ------------------------------------------------------------------------- JSON */
+std::string json_string(const std::string &s) {
+  std::string o;
+  o.reserve(s.size() + 2);
+  o += '"';
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': o += "\\\""; break;
+      case '\\': o += "\\\\"; break;
+      case '\n': o += "\\n"; break;
+      case '\r': o += "\\r"; break;
+      case '\t': o += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char b[8];
+          snprintf(b, sizeof(b), "\\u%04x", c);
+          o += b;
+        } else {
+          o += static_cast<char>(c);
+        }
+    }
+  }
+  o += '"';
+  return o;
+}
+
+static std::string addr_json(uint16_t a) {
+  char b[10];
+  snprintf(b, sizeof(b), "\"0x%04X\"", a);
+  return b;
+}
+static const char *b(bool v) { return v ? "true" : "false"; }
+static std::string num(long long v) { return std::to_string(v); }
+
+std::string state_json(const Snapshot &s, const LogSlice &log) {
+  if (!s.ready) return "{\"ready\":false,\"boot\":" + num(s.boot) + "}";
+  std::string o;
+  o.reserve(2048 + log.lines.size() * 96);
+  o += "{\"ready\":true,\"boot\":" + num(s.boot) + ",\"heap\":" + num(s.heap_free);
+  o += ",\"fw\":{\"version\":" + json_string(s.version) + ",\"built\":" + json_string(s.built) +
+       ",\"esphome\":" + json_string(s.esphome) + "}";
+  o += ",\"status\":" + json_string(s.status);
+  const JobView &j = s.job;
+  o += ",\"job\":{\"active\":" + std::string(b(j.active)) + ",\"shown\":" + b(j.shown) + ",\"cancelled\":" +
+       b(j.cancelled) + ",\"index\":" + num(j.index) + ",\"total\":" + num(j.total) + ",\"ok\":" + num(j.ok) +
+       ",\"failed\":" + num(j.failed) + "}";
+  o += ",\"steps\":[";
+  for (size_t i = 0; i < s.steps.size(); i++)
+    o += (i ? ",{\"id\":" : "{\"id\":") + num(s.steps[i].id) + ",\"text\":" + json_string(s.steps[i].text) + "}";
+  o += "],\"slots\":[";
+  for (size_t i = 0; i < SLOTS; i++) {
+    const SlotView &v = s.slots[i];
+    o += (i ? ",{\"slot\":" : "{\"slot\":") + num(i + 1);
+    if (v.addr == 0) {
+      o += ",\"addr\":null}";
+      continue;
+    }
+    static const char *const LINKS[] = {"checking", "ok", "lost"};
+    o += ",\"addr\":" + addr_json(v.addr) + ",\"mac\":" + (v.has_mac ? json_string(mac_str(v.mac)) : "null") +
+         ",\"node\":" + b(v.has_node) + ",\"link\":\"" + LINKS[static_cast<int>(v.link)] + "\",\"age\":" +
+         (v.age_s < 0 ? "null" : num(v.age_s)) + ",\"on\":" + b(v.on) + ",\"blink\":" + b(v.blink) + "}";
+  }
+  o += "],\"nodes\":[";
+  for (size_t i = 0; i < s.nodes.size(); i++)
+    o += (i ? ",{\"addr\":" : "{\"addr\":") + addr_json(s.nodes[i].addr) +
+         ",\"mac\":" + json_string(mac_str(s.nodes[i].mac)) + ",\"key\":" + b(s.nodes[i].has_key) + "}";
+  o += "],\"records\":{\"used\":" + num(s.records_used) + ",\"max\":" + num(s.records_max) + "},\"found\":[";
+  for (size_t i = 0; i < s.found.size(); i++) {
+    const FoundView &f = s.found[i];
+    o += (i ? ",{\"mac\":" : "{\"mac\":") + json_string(mac_str(f.mac)) + ",\"rssi\":" + num(f.rssi) +
+         ",\"age\":" + num(f.age_s) + ",\"slot\":" + (f.slot ? num(f.slot) : "null") + "}";
+  }
+  o += "],\"results\":[";
+  for (size_t i = 0; i < s.results.size(); i++)
+    o += (i ? ",{\"id\":" : "{\"id\":") + num(s.results[i].id) + ",\"ok\":" + b(s.results[i].ok) +
+         ",\"text\":" + json_string(s.results[i].text) + "}";
+  o += "],\"log\":{\"next\":" + num(log.next) + ",\"dropped\":" + num(log.dropped) + ",\"lines\":[";
+  for (size_t i = 0; i < log.lines.size(); i++)
+    o += (i ? ",{\"n\":" : "{\"n\":") + num(log.lines[i].seq) + ",\"l\":" + num(log.lines[i].level) +
+         ",\"t\":" + json_string(log.lines[i].text) + "}";
+  o += "]}}";
+  return o;
 }
 
 }  // namespace esphome::tuya_mesh::weblogic

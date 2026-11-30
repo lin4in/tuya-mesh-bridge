@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -103,5 +104,92 @@ class LogRing {
   size_t cap_{0}, head_{0}, used_{0};
   uint32_t next_seq_{1}, oldest_seq_{1};
 };
+
+/* ------------------------------------------------------------ actions (POST /api/action) */
+enum class Act : uint8_t { PROVISION, CANCEL, ASSIGN, MOVE, FREE, RESET, FORGET, RESET_NODE, DELETE_NODE, LIGHT, BLINK };
+struct Request {
+  Act act;
+  uint8_t slot, to;  // 1..12
+  uint16_t addr;
+  bool has_mac;
+  uint8_t mac[6];
+  std::string macs;  // provision: "AA:BB:..,CC:DD:.." (1..8, upper case)
+  bool on;
+};
+using Param = std::function<std::string(const char *)>;  // form field, "" when missing
+/* Checks the form fields the action needs; false with an English error for the page. */
+bool parse_request(const Param &get, Request &out, std::string &error);
+/* Why the action cannot run now, nullptr if it can. Checked again on the main loop: the slots may have changed since
+ * the page was drawn (Sprut.Hub, another browser). slot_lamp_advertising: the lamp in r.slot is in pairing mode. */
+const char *refuse_reason(const Request &r, const uint16_t slot_addr[SLOTS], bool pairing, bool slot_lamp_advertising);
+
+/* "Blink": off, on three times one second apart, then the light's own state again. */
+class Blinker {
+ public:
+  static constexpr uint32_t STEP_MS = 1000;
+  struct Step {
+    uint8_t slot;
+    enum Kind : uint8_t { OFF, ON, RESTORE } kind;
+  };
+  bool start(uint8_t slot, uint32_t now_ms);  // false: this slot is already blinking
+  bool poll(uint32_t now_ms, Step &out);      // one due step per call
+  bool active(uint8_t slot) const { return slot >= 1 && slot <= SLOTS && this->b_[slot - 1].active; }
+
+ protected:
+  struct B {
+    bool active;
+    uint8_t index;
+    uint32_t due_ms;
+  };
+  B b_[SLOTS]{};
+};
+
+/* ------------------------------------------------------------ state (GET /api/state) */
+struct SlotView {
+  uint16_t addr;  // 0 = free
+  uint8_t mac[6];
+  bool has_mac, has_node;
+  Link link;
+  int32_t age_s{-1};  // seconds since the last answer, -1 = none
+  bool on, blink;
+};
+struct NodeView {
+  uint16_t addr;
+  uint8_t mac[6];
+  bool has_key;
+};
+struct FoundView {
+  uint8_t mac[6];
+  int8_t rssi;
+  uint32_t age_s;
+  uint8_t slot;  // the slot this lamp is in, 0 = none
+};
+struct JobView {
+  bool active, shown, cancelled;
+  uint8_t index, total, ok, failed;
+};
+struct StepView {
+  uint32_t id;
+  std::string text;
+};
+struct ResultView {
+  uint32_t id;
+  bool ok;
+  std::string text;
+};
+struct Snapshot {
+  bool ready;
+  uint32_t boot, heap_free;
+  std::string version, built, esphome, status;
+  JobView job;
+  std::vector<StepView> steps;
+  SlotView slots[SLOTS];
+  std::vector<NodeView> nodes;
+  uint8_t records_used, records_max;
+  std::vector<FoundView> found;
+  std::vector<ResultView> results;
+};
+std::string state_json(const Snapshot &s, const LogSlice &log);
+std::string json_string(const std::string &s);  // quoted and escaped
 
 }  // namespace esphome::tuya_mesh::weblogic

@@ -2,7 +2,10 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <map>
 #include <string>
+#include <vector>
 
 #include "slot_table.h"
 #include "web_logic.h"
@@ -143,7 +146,141 @@ static void test_log_unattached() {
   CHECK(r.read(0, 8192).lines.empty());
 }
 
-int main() {
+static Param params(std::map<std::string, std::string> m) {
+  return [m](const char *k) {
+    auto i = m.find(k);
+    return i == m.end() ? std::string() : i->second;
+  };
+}
+
+static void test_parse() {
+  Request r;
+  std::string e;
+  CHECK(parse_request(params({{"action", "move"}, {"slot", "2"}, {"to", "5"}}), r, e) && r.act == Act::MOVE &&
+        r.slot == 2 && r.to == 5);
+  CHECK(parse_request(params({{"action", "assign"}, {"slot", "6"}, {"addr", "0x002C"}}), r, e) && r.addr == 0x2C &&
+        !r.has_mac);
+  CHECK(parse_request(params({{"action", "assign"}, {"slot", "6"}, {"addr", "2c"}, {"mac", "dc:23:4f:70:12:34"}}), r, e) &&
+        r.has_mac && r.mac[0] == 0xDC && r.mac[5] == 0x34);
+  CHECK(parse_request(params({{"action", "provision"}, {"macs", "DC:23:4F:70:A1:10, dc:23:4f:70:a1:11"}}), r, e) &&
+        r.macs == "DC:23:4F:70:A1:10,DC:23:4F:70:A1:11");
+  CHECK(parse_request(params({{"action", "light"}, {"slot", "1"}, {"on", "1"}}), r, e) && r.on);
+  CHECK(parse_request(params({{"action", "delete_node"}, {"addr", "0x0029"}}), r, e) && r.addr == 0x29);
+  CHECK(parse_request(params({{"action", "cancel"}}), r, e) && r.act == Act::CANCEL);
+  const std::vector<std::map<std::string, std::string>> bad = {
+      {{"action", "nope"}},
+      {{"action", "free"}, {"slot", "0"}},
+      {{"action", "free"}, {"slot", "13"}},
+      {{"action", "free"}, {"slot", "2x"}},
+      {{"action", "free"}},
+      {{"action", "move"}, {"slot", "2"}, {"to", "2"}},
+      {{"action", "assign"}, {"slot", "6"}, {"addr", "0x0001"}},
+      {{"action", "assign"}, {"slot", "6"}, {"addr", "0x8000"}},
+      {{"action", "assign"}, {"slot", "6"}, {"addr", "zz"}},
+      {{"action", "assign"}, {"slot", "6"}, {"addr", "0x2C"}, {"mac", "DC:23"}},
+      {{"action", "provision"}, {"macs", ""}},
+      {{"action", "provision"}, {"macs", "DC:23:4F:70:A1:10 nonsense"}},
+      {{"action", "provision"},
+       {"macs", "01:00:00:00:00:00 02:00:00:00:00:00 03:00:00:00:00:00 04:00:00:00:00:00 05:00:00:00:00:00 "
+                "06:00:00:00:00:00 07:00:00:00:00:00 08:00:00:00:00:00 09:00:00:00:00:00"}},
+      {{"action", "light"}, {"slot", "1"}, {"on", "yes"}}};
+  for (const auto &m : bad) {
+    e.clear();
+    CHECK(!parse_request(params(m), r, e) && !e.empty());
+  }
+}
+
+static void test_refuse() {
+  uint16_t a[12] = {0x05};
+  Request r{};
+  r.act = Act::DELETE_NODE;
+  r.addr = 0x05;
+  CHECK(refuse_reason(r, a, false, false));
+  r.addr = 0x29;
+  CHECK(!refuse_reason(r, a, false, false));
+  CHECK(refuse_reason(r, a, true, false));
+  r.act = Act::CANCEL;
+  CHECK(!refuse_reason(r, a, true, false));
+  r.act = Act::MOVE;
+  r.slot = 2;
+  r.to = 1;
+  CHECK(refuse_reason(r, a, false, false));
+  r.slot = 1;
+  r.to = 2;
+  CHECK(!refuse_reason(r, a, false, false));
+  r.act = Act::ASSIGN;
+  r.slot = 1;
+  CHECK(refuse_reason(r, a, false, false));
+  r.act = Act::FORGET;
+  r.slot = 1;
+  CHECK(refuse_reason(r, a, false, false));
+  CHECK(!refuse_reason(r, a, false, true));
+}
+
+static void test_blink() {
+  Blinker b;
+  Blinker::Step s;
+  CHECK(b.start(2, 0) && !b.start(2, 10) && b.active(2));
+  const Blinker::Step::Kind want[] = {Blinker::Step::OFF, Blinker::Step::ON,  Blinker::Step::OFF,    Blinker::Step::ON,
+                                      Blinker::Step::OFF, Blinker::Step::ON, Blinker::Step::RESTORE};
+  for (uint32_t i = 0; i < 7; i++) {
+    CHECK(b.poll(i * 1000, s) && s.slot == 2 && s.kind == want[i]);
+    CHECK(!b.poll(i * 1000 + 500, s));
+  }
+  CHECK(!b.active(2));
+}
+
+static void test_json() {
+  Snapshot s{};
+  s.ready = false;
+  s.boot = 5;
+  CHECK(state_json(s, {}) == "{\"ready\":false,\"boot\":5}");
+  s.ready = true;
+  s.status = "a\"b\\c\n<x>\x01";
+  s.slots[0].addr = 0x05;
+  const std::string j = state_json(s, LogSlice{{{1, 3, "q\"t"}}, 1, 0});
+  CHECK(j.find("a\\\"b\\\\c\\n<x>\\u0001") != std::string::npos);
+  CHECK(j.find("{\"slot\":6,\"addr\":null}") != std::string::npos && j.find("\"mac\":null") != std::string::npos);
+  CHECK(j.find("\"t\":\"q\\\"t\"") != std::string::npos);
+  CHECK(j.find("\"addr\":\"0x0005\"") != std::string::npos && j.find("\"age\":null") != std::string::npos);
+}
+
+/* A snapshot with an element in every list, for tests/contract_test.py (the page and tools/web_mock.py must agree
+ * with the board's JSON). */
+static void print_sample() {
+  Snapshot s{};
+  s.ready = true;
+  s.boot = 123456;
+  s.heap_free = 96000;
+  s.version = "1.1.0";
+  s.built = "2026-11-30 14:20:00 +0300";
+  s.esphome = "2026.10.2";
+  s.status = "provisioner enabled err=0";
+  s.steps.push_back({1, "waiting for DC:23:4F:70:A1:10 (120 s)"});
+  const uint8_t mac[6] = {0xDC, 0x23, 0x4F, 0x70, 0x12, 0x34};
+  SlotView &v = s.slots[0];
+  v.addr = 0x05;
+  memcpy(v.mac, mac, 6);
+  v.has_mac = v.has_node = v.on = true;
+  v.link = Link::OK;
+  v.age_s = 4;
+  s.nodes.push_back({0x29, {0xDC, 0x23, 0x4F, 0x70, 0x9A, 0x01}, true});
+  s.records_used = 2;
+  s.records_max = 12;
+  s.found.push_back({{0xDC, 0x23, 0x4F, 0x70, 0xA1, 0x10}, -52, 3, 0});
+  s.results.push_back({7, true, "slot 2 freed"});
+  std::puts(state_json(s, LogSlice{{{42, 3, "[I][tuya_mesh:100]: line"}}, 42, 0}).c_str());
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string(argv[1]) == "--sample") {
+    print_sample();
+    return 0;
+  }
+  test_parse();
+  test_refuse();
+  test_blink();
+  test_json();
   test_swap();
   test_link();
   test_link_retry_of_ok_lamp();
