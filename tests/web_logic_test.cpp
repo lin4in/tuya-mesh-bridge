@@ -115,6 +115,20 @@ static void test_found() {
   CHECK(f.contains(a, 200) && out[0].mac[5] == 1 && out[15].mac[5] == 16);  // order of appearance
 }
 
+// A lamp that was just paired stops advertising, but its last advert would keep it listed (and make it look like a
+// lamp in a slot that dropped its pairing) for up to a minute: the hub forgets it when it becomes ready.
+static void test_found_forget() {
+  FoundList f;
+  uint8_t a[6] = {0xDC, 0x23, 0x4F, 0x70, 0xA1, 0x10}, b[6] = {0xDC, 0x23, 0x4F, 0x70, 0xA1, 0x11};
+  Found out[FoundList::CAP];
+  f.seen(a, -50, 100);
+  f.seen(b, -60, 100);
+  f.forget(a);
+  CHECK(!f.contains(a, 100) && f.contains(b, 100) && f.snapshot(100, out) == 1 && out[0].mac[5] == 0x11);
+  f.forget(a);  // not listed: nothing happens
+  CHECK(f.snapshot(100, out) == 1);
+}
+
 static void test_log() {
   static char buf[512];
   LogRing r;
@@ -286,6 +300,7 @@ int main(int argc, char **argv) {
   test_link_retry_of_ok_lamp();
   test_link_deaf_radio();
   test_found();
+  test_found_forget();
   test_log();
   test_log_unattached();
   std::puts("OK");

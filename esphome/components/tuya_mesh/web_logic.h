@@ -61,6 +61,7 @@ class FoundList {
 
   void clear() { this->n_ = 0; }
   void seen(const uint8_t mac[6], int8_t rssi, uint32_t now_ms);  // a full list drops the one seen longest ago
+  void forget(const uint8_t mac[6]);                              // the lamp was just paired
   size_t snapshot(uint32_t now_ms, Found *out) const;             // live ones, in order of appearance
   bool contains(const uint8_t mac[6], uint32_t now_ms) const;
 

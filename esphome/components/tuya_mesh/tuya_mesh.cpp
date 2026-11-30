@@ -522,6 +522,12 @@ void TuyaMeshHub::on_node_ready_(uint16_t addr, uint8_t caps) {
   uint8_t mac[6] = {0};
   tmesh_core_node_mac(addr, mac);
   memcpy(this->macs_.mac[idx], mac, 6);
+#ifdef USE_TUYA_MESH_WEB
+  {  // its last pairing-mode advert must not make it look like a lamp that dropped its pairing
+    LockGuard g(this->found_lock_);
+    this->found_.forget(mac);
+  }
+#endif
   this->save_();
   this->save_macs_();
   this->publish_slots_();

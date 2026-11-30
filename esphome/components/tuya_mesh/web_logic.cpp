@@ -97,6 +97,15 @@ void FoundList::seen(const uint8_t mac[6], int8_t rssi, uint32_t now_ms) {
   f.seen_ms = now_ms;
 }
 
+void FoundList::forget(const uint8_t mac[6]) {
+  for (size_t i = 0; i < this->n_; i++) {
+    if (memcmp(this->f_[i].mac, mac, 6) != 0) continue;
+    memmove(&this->f_[i], &this->f_[i + 1], sizeof(Found) * (this->n_ - i - 1));
+    this->n_--;
+    return;
+  }
+}
+
 size_t FoundList::snapshot(uint32_t now_ms, Found *out) const {
   size_t k = 0;
   for (size_t i = 0; i < this->n_; i++)
