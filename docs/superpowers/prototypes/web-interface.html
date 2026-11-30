@@ -1,0 +1,513 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Пульт моста Tuya Mesh</title>
+<style>
+/* Прототип (черновик на выброс). Макет: шапка с состоянием платы, шина с 12 слотами, три вкладки.
+   Только системные шрифты: настоящая страница должна работать без интернета. */
+:root {
+  --bg: #eef1f4; --panel: #ffffff; --ink: #17212b; --dim: #5b6976; --line: #d5dce3;
+  --rail: #27333f; --lamp: #f2a900; --accent: #0b6bcb; --on-accent: #ffffff;
+  --ok: #17784a; --bad: #b8322a; --warn: #8a5a00; --warn-bg: #fff2d1; --log-bg: #f7f9fb;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10161c; --panel: #19222b; --ink: #e6ecf2; --dim: #93a1ae; --line: #2c3945;
+    --rail: #56697b; --lamp: #ffc233; --accent: #63adf5; --on-accent: #08131d;
+    --ok: #5fd39a; --bad: #ff8279; --warn: #ffd075; --warn-bg: #3a2d0e; --log-bg: #0c1116;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #10161c; --panel: #19222b; --ink: #e6ecf2; --dim: #93a1ae; --line: #2c3945;
+  --rail: #56697b; --lamp: #ffc233; --accent: #63adf5; --on-accent: #08131d;
+  --ok: #5fd39a; --bad: #ff8279; --warn: #ffd075; --warn-bg: #3a2d0e; --log-bg: #0c1116;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 var(--sans); }
+.wrap { max-width: 960px; margin: 0 auto; padding-block: 16px 32px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+h2 { font-size: 13px; margin: 24px 0 8px; text-transform: uppercase; letter-spacing: .07em; color: var(--dim); }
+.mono { font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.dim { color: var(--dim); }
+header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; justify-content: space-between; }
+#link { font-size: 13px; }
+#status { margin: 8px 0 0; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+.banner { margin-top: 8px; padding: 10px 12px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
+
+/* шина: 12 слотов */
+.track { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); margin-top: 14px; border-top: 6px solid var(--rail); border-radius: 3px 3px 0 0; }
+.track button { all: unset; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0 0 4px; min-width: 0; }
+.track button:focus-visible { outline: 2px solid var(--accent); }
+.stem { width: 2px; height: 8px; background: var(--rail); }
+.bulb { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--rail); }
+.bulb.on { background: var(--lamp); border-color: var(--lamp); box-shadow: 0 5px 12px var(--lamp); }
+.bulb.lost { border-color: var(--bad); background: transparent; }
+.bulb.free { border-style: dashed; border-color: var(--line); }
+.bulb.wait { border-color: var(--dim); }
+.bulb.blink { animation: blink 2s steps(1) infinite; }
+@keyframes blink { 0% { background: var(--lamp); border-color: var(--lamp); } 50% { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .bulb.blink { animation: none; outline: 2px dashed var(--lamp); } }
+.track small { font-size: 11px; color: var(--dim); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 12px; color: var(--dim); }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend .bulb { width: 10px; height: 10px; box-shadow: none; }
+.bulb.wait { border-style: dotted; }
+.acts:empty { display: none; }
+
+nav { display: flex; gap: 4px; margin-top: 12px; border-bottom: 1px solid var(--line); }
+nav a { padding: 10px 14px; color: var(--dim); text-decoration: none; border-bottom: 3px solid transparent; margin-bottom: -1px; }
+nav a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+
+button { font: inherit; font-size: 14px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.danger { color: var(--bad); }
+
+.list { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-top: 12px; }
+.row { display: grid; gap: 6px 12px; align-items: center; padding: 10px 12px; border-top: 1px solid var(--line);
+  grid-template-columns: 62px 148px 56px minmax(0, 1fr) 280px; }
+.row:first-child { border-top: 0; }
+.row.head { font-size: 12px; color: var(--dim); padding-block: 6px; }
+.row.flash { outline: 2px solid var(--accent); outline-offset: -2px; }
+.row > * { min-width: 0; overflow-wrap: anywhere; }
+.acts { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.state::before { content: "●"; margin-right: 6px; }
+.state.ok { color: var(--ok); } .state.lost { color: var(--bad); } .state.lost::before { content: "○"; }
+.state.wait { color: var(--dim); } .state.wait::before { content: "◌"; }
+.state.norec { color: var(--warn); } .state.norec::before { content: "!"; font-weight: 700; }
+
+.found { grid-template-columns: 28px 148px 120px minmax(0, 1fr) 90px; }
+#loose .row { grid-template-columns: 24px 148px 56px minmax(0, 1fr) 318px; }
+.row.empty { display: block; }
+.found input { width: 18px; height: 18px; }
+.signal { display: inline-flex; gap: 2px; align-items: flex-end; margin-right: 8px; }
+.signal i { width: 4px; background: var(--line); } .signal i.lit { background: var(--ink); }
+.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+progress { width: 100%; accent-color: var(--accent); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-top: 12px; }
+.steps { margin: 8px 0 0; padding: 0; list-style: none; max-height: 220px; overflow: auto; }
+.steps li.bad { color: var(--bad); } .steps li.good { color: var(--ok); }
+
+#log { background: var(--log-bg); border: 1px solid var(--line); border-radius: 8px; margin-top: 12px; padding: 10px; height: 420px; max-height: 60vh; overflow: auto; white-space: pre; font: 12px/1.6 var(--mono); }
+#log .W { color: var(--warn); } #log .E { color: var(--bad); } #log .gap { color: var(--dim); font-style: italic; }
+
+dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: min(420px, calc(100% - 32px)); }
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog h3 { margin: 0 0 8px; font-size: 17px; }
+.choices { display: grid; gap: 6px; max-height: 280px; overflow: auto; margin-top: 10px; }
+.choices button { text-align: left; }
+dialog .bar { justify-content: flex-end; }
+label.field { display: grid; gap: 4px; margin-top: 8px; font-size: 13px; }
+input[type="text"], input:not([type]) { font: 13px var(--mono); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; width: 100%; }
+.err { color: var(--bad); font-size: 13px; min-height: 1.2em; margin: 6px 0 0; }
+textarea { width: 100%; height: 200px; font: 11px var(--mono); color: var(--ink); background: var(--log-bg); border: 1px solid var(--line); }
+footer { margin-top: 28px; border-top: 1px dashed var(--line); padding-top: 12px; font-size: 13px; color: var(--dim); }
+
+@media (max-width: 640px) {
+  .row, #loose .row { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "slot mac addr" "state state state" "acts acts acts"; }
+  .row.head { display: none; }
+  .row.head + .row { border-top: 0; }
+  .legend .bulb { width: 10px; height: 10px; }
+  .row .c-slot { grid-area: slot; } .row .c-mac { grid-area: mac; } .row .c-addr { grid-area: addr; }
+  .row .c-state { grid-area: state; } .row .acts { grid-area: acts; justify-content: flex-start; }
+  .found { grid-template-columns: 28px minmax(0, 1fr) auto; grid-template-areas: "slot mac addr" ". state state" ". acts acts"; }
+  .bulb { width: 14px; height: 14px; }
+}
+</style>
+
+<div class="wrap">
+  <header>
+    <div><h1>Tuya Mesh Bridge</h1><div id="fw" class="mono dim"></div></div>
+    <span id="link"></span>
+  </header>
+  <p id="status" class="mono" aria-live="polite"></p>
+  <div id="banner" class="banner" hidden></div>
+  <div id="track" class="track" aria-label="Слоты 1–12"></div>
+  <div class="legend" aria-hidden="true">
+    <span><i class="bulb on"></i>горит</span><span><i class="bulb"></i>выключена</span><span><i class="bulb wait"></i>проверяется</span>
+    <span><i class="bulb lost"></i>нет связи</span><span><i class="bulb free"></i>свободен</span>
+  </div>
+  <nav>
+    <a href="#lamps" data-tab="lamps">Лампы</a>
+    <a href="#pair" data-tab="pair">Привязка</a>
+    <a href="#logs" data-tab="logs">Логи</a>
+  </nav>
+
+  <section id="tab-lamps">
+    <div id="slots" class="list"></div>
+    <div class="bar"><button id="conf">Скачать конфиг слотов</button><span class="dim">Занятые слоты, MAC и адреса. Ключей сети в файле нет.</span></div>
+    <h2 id="free-title"></h2>
+    <div id="loose" class="list"></div>
+  </section>
+
+  <section id="tab-pair" hidden>
+    <div id="progress"></div>
+    <h2>Найденные лампы в режиме сопряжения</h2>
+    <div id="found" class="list"></div>
+    <div class="bar"><button id="go" class="primary">Привязать выбранные</button><span id="why" class="dim"></span></div>
+  </section>
+
+  <section id="tab-logs" hidden>
+    <div class="bar">
+      <button id="pause">Пауза</button><button id="clear">Очистить</button><button id="save">Скачать .log</button>
+      <span id="count" class="dim"></span>
+    </div>
+    <div id="log" tabindex="0" aria-label="Лог платы"></div>
+  </section>
+
+  <footer>
+    <div>Прототип: все данные выдуманы, на плату ничего не отправляется, привязка ускорена. Свободно внутренней памяти: 96 КБ (пример).</div>
+    <div class="bar"><button id="drop">Показать потерю связи</button><button id="restart">Начать заново</button></div>
+  </footer>
+</div>
+<dialog id="dlg"></dialog>
+
+<script>
+(() => {
+const $ = (id) => document.getElementById(id);
+const mac = (t) => "DC:23:4F:70:" + t;
+const hex = (a) => "0x" + a.toString(16).toUpperCase().padStart(4, "0");
+const FW = { version: "1.1.0", built: "2026-11-30 14:20", esphome: "2026.10.2" }; // пример
+$("fw").textContent = `прошивка ${FW.version} · сборка ${FW.built} · ESPHome ${FW.esphome}`;
+let S, timers = [];
+const later = (ms, fn) => timers.push(setTimeout(fn, ms));
+
+function fresh() {
+  timers.forEach(clearTimeout); timers = [];
+  const lamp = (t, addr, on, link, extra) => ({ mac: mac(t), addr, on, link: "wait", target: link, seen: Date.now(), key: true, ...extra });
+  const slots = Array(12).fill(null);
+  slots[0] = lamp("12:34", 0x05, true, "ok");
+  slots[1] = lamp("56:78", 0x25, true, "ok");
+  slots[2] = lamp("3A:C1", 0x26, false, "lost", { seen: Date.now() - 140000 });
+  slots[3] = lamp("9B:02", 0x27, false, "lost", { seen: Date.now() - 600000 });
+  slots[4] = lamp("77:E5", 0x28, true, "ok");
+  slots[6] = lamp("41:0D", 0x2A, false, "ok");
+  slots[7] = lamp("C8:19", 0x2B, false, "norec", { key: false });
+  S = {
+    slots,
+    loose: [{ mac: mac("9A:01"), addr: 0x29, key: true }, { mac: mac("EE:40"), addr: 0x0C, key: false }],
+    found: [
+      { mac: mac("A1:10"), rssi: -52, seen: Date.now(), sel: false },
+      { mac: mac("A1:11"), rssi: -67, seen: Date.now(), sel: false },
+      { mac: mac("B7:F3"), rssi: -88, seen: Date.now(), sel: false, weak: true },
+      { mac: mac("9B:02"), rssi: -60, seen: Date.now(), sel: false },
+    ],
+    next: 0x2C, status: "provisioner enabled err=0", job: null, online: true,
+    paused: false, lines: [], held: [],
+  };
+  $("log").textContent = "";
+  logGap("Строки, записанные до открытия страницы, недоступны");
+  // статусы появляются постепенно, как при настоящем опросе по очереди
+  S.slots.forEach((l, i) => l && later(500 + i * (l.target === "lost" ? 1100 : 450), () => {
+    l.link = l.target; if (l.link === "ok") l.seen = Date.now();
+    log(l.link === "ok" ? "I" : "W", l.link === "ok" ? `light status: ${hex(l.addr)} lightness=${l.on ? 52000 : 0} ctl_temp=9800`
+      : l.link === "norec" ? `Failed to find Dst ${hex(l.addr)}` : `light timeout ${hex(l.addr)}`);
+    render();
+  }));
+  render();
+}
+
+/* ---------- общие ---------- */
+const slotOfMac = (m) => S.slots.findIndex((l) => l && l.mac === m);
+const records = () => S.slots.filter((l) => l && l.link !== "norec" && l.target !== "norec").length + S.loose.length;
+const freeSlots = () => S.slots.map((l, i) => (l ? -1 : i)).filter((i) => i >= 0);
+const locked = () => !S.online || !!S.job;
+function say(text) { S.status = text; log("I", text); render(); }
+function ago(t) {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return s < 60 ? s + " с" : Math.floor(s / 60) + " мин";
+}
+function stateText(l) {
+  if (l.link === "ok") return `отвечает, <span data-age="${l.seen}">${ago(l.seen)}</span> назад`;
+  if (l.link === "lost") return `не отвечает, <span data-age="${l.seen}">${ago(l.seen)}</span>`;
+  if (l.link === "norec") return "нет записи на плате";
+  return "проверяется";
+}
+const btn = (id, act, arg, text, off, cls = "") =>
+  `<button id="${id}" class="${cls}" data-act="${act}" data-arg="${arg}" ${off ? "disabled" : ""}>${text}</button>`;
+
+/* ---------- отрисовка ---------- */
+function render() {
+  const focus = document.activeElement && document.activeElement.id;
+  $("link").innerHTML = S.online ? '<span class="state ok">связь с платой есть</span>' : '<span class="state lost">нет связи с платой</span>';
+  $("status").textContent = "Mesh status: " + S.status;
+  const banner = !S.online ? "Нет связи с платой. Данные на экране устарели, повторяю попытки."
+    : S.job ? "Идёт привязка. Управление слотами и лампами здесь отключено до её окончания." : "";
+  $("banner").hidden = !banner; $("banner").textContent = banner;
+
+  $("track").innerHTML = S.slots.map((l, i) => {
+    const c = !l ? "free" : l.blink ? "blink" : l.link === "ok" ? (l.on ? "on" : "") : l.link === "wait" ? "wait" : "lost";
+    const name = `Light ${i + 1}: ${!l ? "свободен" : (l.on && l.link === "ok" ? "включена, " : "") + stateText(l).replace(/<[^>]+>/g, "")}`;
+    return `<button id="t${i}" data-act="jump" data-arg="${i}" title="${name}" aria-label="${name}"><span class="stem"></span><span class="bulb ${c}"></span><small>${i + 1}</small></button>`;
+  }).join("");
+
+  $("slots").innerHTML = '<div class="row head"><span>Слот</span><span>MAC</span><span>Адрес</span><span>Связь</span><span></span></div>' +
+    S.slots.map((l, i) => !l
+      ? `<div class="row" id="row${i}"><b class="c-slot">Light ${i + 1}</b><span class="c-mac dim">свободен</span><span class="c-addr"></span><span class="c-state"></span>
+         <div class="acts">${btn("as" + i, "assign", i, "Назначить", locked())}</div></div>`
+      : `<div class="row" id="row${i}"><b class="c-slot">Light ${i + 1}</b><span class="c-mac mono">${l.mac}</span><span class="c-addr mono">${hex(l.addr)}</span>
+         <span class="c-state state ${l.link}">${l.blink ? "мигает…" : stateText(l)}</span>
+         <div class="acts">${btn("pw" + i, "power", i, l.on ? "Выключить" : "Включить", locked() || l.blink || l.link === "norec")}
+         ${btn("bl" + i, "blink", i, "Мигнуть", locked() || l.blink || l.link === "norec")}
+         ${btn("mo" + i, "menu", i, "⋯", locked())}</div></div>`).join("");
+
+  $("free-title").textContent = `Лампы без слота · записей на плате ${records()} из 12`;
+  $("loose").innerHTML = S.loose.length ? S.loose.map((l, i) =>
+    `<div class="row"><span class="c-slot dim">—</span><span class="c-mac mono">${l.mac}</span><span class="c-addr mono">${hex(l.addr)}</span>
+     <span class="c-state dim">${l.key ? "в сети, без слота" : "нет ключа устройства: сброс только руками"}</span>
+     <div class="acts">${btn("pi" + i, "put", i, "В слот", locked() || !freeSlots().length)}
+     ${btn("rs" + i, "resetLoose", i, "Сбросить", locked() || !l.key, "danger")}
+     ${btn("de" + i, "del", i, "Удалить запись", locked(), "danger")}</div></div>`).join("")
+    : '<div class="row empty dim">Все лампы стоят в слотах</div>';
+
+  $("conf").disabled = !S.online || !S.slots.some(Boolean);
+  renderPair();
+  if (focus && $(focus) && !$("dlg").open) $(focus).focus({ preventScroll: true });
+}
+
+function renderPair() {
+  const sel = S.found.filter((f) => f.sel);
+  $("found").innerHTML = S.found.length ? S.found.map((f, i) => {
+    const at = slotOfMac(f.mac), n = f.rssi > -60 ? 4 : f.rssi > -72 ? 3 : f.rssi > -82 ? 2 : 1;
+    const bars = [1, 2, 3, 4].map((k) => `<i class="${k <= n ? "lit" : ""}" style="height:${k * 3 + 2}px"></i>`).join("");
+    return `<div class="row found"><span class="c-slot"><input type="checkbox" id="ck${i}" data-check="${i}" aria-label="Выбрать ${f.mac}" ${f.sel ? "checked" : ""} ${at >= 0 || locked() ? "disabled" : ""}></span>
+      <span class="c-mac mono">${f.mac}</span><span class="c-addr mono"><span class="signal" aria-hidden="true">${bars}</span>${f.rssi} dBm</span>
+      <span class="c-state ${at >= 0 ? "state norec" : "dim"}">${at >= 0 ? `в слоте ${at + 1}, сбросила привязку` : `видели <span data-age="${f.seen}">${ago(f.seen)}</span> назад`}</span>
+      <div class="acts">${at >= 0 ? btn("fg" + i, "forget", at, "Забыть", locked()) : ""}</div></div>`;
+  }).join("") : '<div class="row empty dim">Пока никого. Переведите лампу в режим сопряжения: 3–5 быстрых выключений питания.</div>';
+
+  const why = !S.online ? "Нет связи с платой" : S.job ? "Привязка уже идёт"
+    : !sel.length ? "Отметьте лампы в списке" : sel.length > 8 ? "Не больше 8 ламп за раз"
+    : sel.length > freeSlots().length ? `Свободных слотов: ${freeSlots().length}`
+    : records() + sel.length > 12 ? `На плате не хватает записей: ${records()} из 12 занято. Удалите лишние на вкладке «Лампы».` : "";
+  $("go").disabled = !!why;
+  $("go").textContent = sel.length ? `Привязать выбранные (${sel.length})` : "Привязать выбранные";
+  $("why").textContent = why;
+
+  const j = S.job || S.last;
+  $("progress").innerHTML = !j ? "" : `<div class="card"><b>${S.job ? `Привязка: лампа ${j.i + 1} из ${j.macs.length}` : j.cancelled ? "Привязка отменена" : "Привязка закончена"}</b>
+    <div class="dim">Привязано: ${j.ok}, пропущено: ${j.fail}</div>
+    <progress max="${j.macs.length}" value="${j.ok + j.fail}"></progress>
+    <ul class="steps mono">${j.steps.map((s) => `<li class="${s[1]}">${s[0]}</li>`).join("")}</ul>
+    ${S.job ? `<div class="bar">${btn("cancel", "cancel", 0, "Отмена", !S.online)}</div>` : ""}</div>`;
+}
+
+/* ---------- привязка (имитация) ---------- */
+function startPairing() {
+  const job = { macs: S.found.filter((f) => f.sel).map((f) => f.mac), i: 0, ok: 0, fail: 0, steps: [] };
+  S.job = job; S.last = null;
+  const step = (text, cls = "") => { job.steps.unshift([text, cls]); say(text); };
+  const next = () => {
+    if (S.job !== job) return;
+    if (job.i >= job.macs.length) {
+      S.job = null; S.last = job;
+      step(`provisioning queue finished: ${job.ok} provisioned, ${job.fail} skipped`);
+      return;
+    }
+    const m = job.macs[job.i], f = S.found.find((x) => x.mac === m), addr = S.next++;
+    const flow = [`waiting for ${m} (120 s)`, "provisioning link open", `provisioned unicast ${hex(addr)} elements=1`, `configuring ${hex(addr)}`];
+    flow.forEach((t, k) => later(k * 1300, () => S.job === job && step(t)));
+    later(flow.length * 1300 + 600, () => {
+      if (S.job !== job) return;
+      if (f.weak) { job.fail++; step(`lamp ${m} went back to unprovisioned 34 s after provisioning`, "bad"); }
+      else {
+        const i = freeSlots()[0];
+        S.slots[i] = { mac: m, addr, on: true, link: "ok", target: "ok", seen: Date.now(), key: true };
+        S.found = S.found.filter((x) => x.mac !== m);
+        job.ok++; step(`light ${i + 1} -> mesh ${hex(addr)} ready`, "good");
+      }
+      f.sel = false; job.i++; render(); later(800, next);
+    });
+  };
+  next();
+}
+
+/* ---------- диалоги ---------- */
+function dialog(title, body, buttons) {
+  const d = $("dlg");
+  d.innerHTML = `<h3>${title}</h3>${body}<div class="bar"></div>`;
+  const bar = d.querySelector(".bar:last-child");
+  [["Отмена", null, ""], ...buttons].forEach(([text, fn, cls]) => {
+    const b = document.createElement("button");
+    b.textContent = text; b.className = cls || "";
+    b.onclick = () => { if (!fn || fn() !== false) d.close(); };
+    bar.appendChild(b);
+  });
+  if (!d.open) d.showModal();
+  return d;
+}
+function choices(d, items) {
+  const box = d.querySelector(".choices");
+  items.forEach(([text, fn]) => {
+    const b = document.createElement("button");
+    b.textContent = text; b.onclick = () => { d.close(); fn(); };
+    box.appendChild(b);
+  });
+}
+const warnGroups = '<p class="dim">Light N начнёт управлять другой лампой. Проверьте группы и сценарии в Sprut.Hub.</p>';
+
+function release(i) { const l = S.slots[i]; S.slots[i] = null; return l; }
+const acts = {
+  jump(i) { openTab("lamps"); const r = $("row" + i); r.scrollIntoView({ block: "center" }); r.classList.add("flash"); setTimeout(() => r.classList.remove("flash"), 1200); },
+  power(i) { const l = S.slots[i]; l.on = !l.on; say(`Light ${i + 1}: команда «${l.on ? "включить" : "выключить"}» отправлена`);
+    log(l.link === "lost" ? "W" : "I", l.link === "lost" ? `seq ${hex(l.addr)} onoff: no answer after 3 tries` : `onoff status: ${hex(l.addr)} present=${+l.on}`); },
+  blink(i) { const l = S.slots[i]; l.blink = true; say(`Light ${i + 1} мигает 3 раза`); later(6000, () => { l.blink = false; render(); }); },
+  menu(i) {
+    const l = S.slots[i];
+    const d = dialog(`Light ${i + 1} · <span class="mono">${l.mac}</span>`, '<div class="choices"></div>', []);
+    choices(d, [
+      ["Переместить в другой слот", () => acts.move(i)],
+      ["Освободить слот (лампа останется в сети)", () => {
+        const x = release(i); if (x.link !== "norec") S.loose.push({ mac: x.mac, addr: x.addr, key: x.key });
+        say(`slot ${i + 1} freed (lamp ${hex(x.addr)} stays paired)`); }],
+      ["Сбросить лампу и освободить слот", () => dialog("Сбросить лампу?",
+        l.key && l.link !== "norec" ? "<p>Лампа уйдёт в режим сопряжения. Запись на плате удалится, даже если лампа не ответит: тогда сбросьте её питанием.</p>"
+          : "<p>У платы нет ключа этой лампы. Слот освободится, а лампу придётся сбросить питанием.</p>",
+        [["Сбросить", () => { release(i); say(`slot ${i + 1} freed, resetting lamp ${hex(l.addr)}`); }, "danger"]])],
+    ]);
+  },
+  move(from) {
+    const d = dialog(`Переместить Light ${from + 1}`, warnGroups + '<div class="choices"></div>', []);
+    choices(d, S.slots.map((l, to) => [to, l]).filter(([to]) => to !== from).map(([to, l]) =>
+      [l ? `Light ${to + 1}: поменять местами с …${l.mac.slice(-5)}` : `Light ${to + 1}: свободен`, () => {
+        [S.slots[to], S.slots[from]] = [S.slots[from], S.slots[to]];
+        say(l ? `swapped slots ${from + 1} and ${to + 1}` : `slot ${to + 1} -> ${hex(S.slots[to].addr)}, moved from slot ${from + 1}`);
+      }]));
+  },
+  assign(i) {
+    const d = dialog(`Назначить лампу в Light ${i + 1}`,
+      `<div class="choices"></div><label class="field">Или адрес mesh вручную<input id="m-addr" placeholder="0x002C" autocomplete="off"></label>
+       <label class="field">MAC (нужен, если на плате нет записи)<input id="m-mac" placeholder="DC:23:4F:70:12:34" autocomplete="off"></label><p class="err" id="m-err"></p>`,
+      [["Назначить по адресу", () => {
+        const a = $("m-addr").value.trim(), m = $("m-mac").value.trim().toUpperCase(), n = parseInt(a, 16);
+        if (!/^(0x)?[0-9a-f]{1,4}$/i.test(a) || n < 2 || n > 0x7FFF) { $("m-err").textContent = "Адрес: от 0x0002 до 0x7FFF"; return false; }
+        if (m && !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(m)) { $("m-err").textContent = "MAC: шесть пар через двоеточие"; return false; }
+        const from = S.slots.findIndex((l) => l && l.addr === n), k = S.loose.findIndex((l) => l.addr === n);
+        if (from >= 0) S.slots[i] = release(from);
+        else if (k >= 0) acts.take(k, i);
+        else S.slots[i] = { mac: m || "MAC неизвестен", addr: n, on: false, link: m ? "wait" : "norec", target: m ? "wait" : "norec", seen: Date.now(), key: false };
+        say(`slot ${i + 1} -> ${hex(n)}`);
+      }, "primary"]]);
+    choices(d, S.loose.map((l, k) => [`${l.mac} · ${hex(l.addr)}`, () => { acts.take(k, i); say(`slot ${i + 1} -> ${hex(S.slots[i].addr)}`); }]));
+  },
+  take(k, i) {
+    const [x] = S.loose.splice(k, 1);
+    S.slots[i] = { ...x, on: false, link: "wait", target: "ok", seen: Date.now() };
+    const l = S.slots[i]; later(1500, () => { l.link = "ok"; l.seen = Date.now(); render(); });
+  },
+  put(k) {
+    const d = dialog("В какой слот?", `<p class="mono">${S.loose[k].mac}</p><div class="choices"></div>`, []);
+    choices(d, freeSlots().map((i) => [`Light ${i + 1}`, () => { acts.take(k, i); say(`slot ${i + 1} -> ${hex(S.slots[i].addr)}`); }]));
+  },
+  resetLoose(k) {
+    const l = S.loose[k];
+    dialog("Сбросить лампу?", `<p class="mono">${l.mac}</p><p>Лампа уйдёт в режим сопряжения. Запись на плате удалится, даже если лампа не ответит.</p>`,
+      [["Сбросить", () => { S.loose.splice(k, 1); say(`lamp ${hex(l.addr)} reset: it is back in pairing mode`); }, "danger"]]);
+  },
+  del(k) {
+    const l = S.loose[k];
+    dialog("Удалить запись?", `<p class="mono">${l.mac} · ${hex(l.addr)}</p><p>Удалится только запись на плате. Лампа не сбрасывается, но управлять ею с платы будет нельзя.</p>`,
+      [["Удалить", () => { S.loose.splice(k, 1); say(`node ${hex(l.addr)} deleted from the board`); }, "danger"]]);
+  },
+  forget(i) {
+    const l = S.slots[i];
+    dialog("Забыть лампу?", `<p>Слот ${i + 1} освободится, запись <span class="mono">${hex(l.addr)}</span> удалится. После этого лампу можно привязать заново.</p>`,
+      [["Забыть", () => { release(i); say(`slot ${i + 1} freed, node ${hex(l.addr)} deleted`); }, "danger"]]);
+  },
+  cancel() { const j = S.job; j.cancelled = true; S.job = null; S.last = j; say("provisioning cancelled"); },
+};
+
+/* ---------- логи ---------- */
+const LIMIT = 20000;
+function line(text, cls) {
+  if (S.paused) { S.held.push([text, cls]); countLines(); return; }
+  const box = $("log"), stick = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  const el = document.createElement("div"); el.textContent = text; el.className = cls; box.appendChild(el);
+  while (box.childElementCount > 500) box.firstChild.remove();
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+function log(level, text) {
+  const t = `${new Date().toLocaleTimeString("ru-RU")} [${level}][tuya_mesh] ${text}`;
+  S.lines.push(t); if (S.lines.length > LIMIT) S.lines.shift();
+  line(t, level); countLines();
+}
+function logGap(text) { const t = "— " + text + " —"; S.lines.push(t); line(t, "gap"); countLines(); }
+function countLines() { $("count").textContent = `Накоплено строк: ${S.lines.length}` + (S.paused ? ` · на паузе, новых: ${S.held.length}` : ""); }
+let tick = 0;
+setInterval(() => {
+  document.querySelectorAll("[data-age]").forEach((e) => (e.textContent = ago(+e.dataset.age)));
+  if (!S.online || document.hidden) return;
+  S.found.forEach((f) => (f.seen = Date.now() - Math.floor(Math.random() * 4000)));
+  const live = S.slots.filter((l) => l && l.link === "ok");
+  if (live.length) { const l = live[tick % live.length]; l.seen = Date.now(); log("I", `light cb event=0 op=0x825D addr=${hex(l.addr)} err=0`); }
+  if (++tick % 17 === 0) logGap("пропущено 12 строк");
+  if (!S.job && tick % 11 === 0) log("I", `proxy adv: ${mac("56:78")} net_idx=0 rssi=-71 conn=0 busy=0`);
+}, 1400);
+
+/* ---------- события ---------- */
+const TABS = ["lamps", "pair", "logs"];
+const hashTab = () => (TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "lamps");
+function showTab(t) {
+  document.querySelectorAll("nav a").forEach((a) => a.removeAttribute("aria-current"));
+  document.querySelector(`nav a[data-tab="${t}"]`).setAttribute("aria-current", "page");
+  TABS.forEach((n) => ($("tab-" + n).hidden = n !== t));
+  if (t === "logs") $("log").scrollTop = $("log").scrollHeight;
+}
+// вкладка переключается напрямую: адрес с #имя меняется не во всех просмотрщиках
+function openTab(t) { showTab(t); try { history.replaceState(null, "", "#" + t); } catch (e) {} }
+window.addEventListener("hashchange", () => showTab(hashTab()));
+document.addEventListener("click", (e) => {
+  const tab = e.target.closest("nav a");
+  if (tab) { e.preventDefault(); openTab(tab.dataset.tab); return; }
+  const b = e.target.closest("[data-act]");
+  if (b) { acts[b.dataset.act](+b.dataset.arg); render(); }
+});
+document.addEventListener("change", (e) => {
+  if (e.target.dataset.check !== undefined) { S.found[+e.target.dataset.check].sel = e.target.checked; render(); }
+});
+$("dlg").addEventListener("close", () => render());
+$("go").onclick = startPairing;
+$("pause").onclick = () => {
+  S.paused = !S.paused; $("pause").textContent = S.paused ? "Продолжить" : "Пауза";
+  if (!S.paused) S.held.splice(0).forEach(([t, c]) => line(t, c));
+  countLines();
+};
+$("clear").onclick = () => { S.lines = []; S.held = []; $("log").textContent = ""; countLines(); };
+function saveFile(name, text) {
+  if (location.protocol === "file:") {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return;
+  }
+  const d = dialog("Файл " + name, '<p class="dim">Здесь просмотр прототипа не даёт сохранять файлы. На плате кнопка сразу скачает этот текст.</p><textarea readonly id="dump"></textarea>', []);
+  d.querySelector("#dump").value = text;
+}
+$("save").onclick = () => saveFile("tuya-mesh.log", S.lines.join("\n") + "\n");
+$("conf").onclick = () => {
+  const now = new Date(), p = (n) => String(n).padStart(2, "0");
+  const day = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  const slots = S.slots.map((l, i) => l && { slot: i + 1, name: `Light ${i + 1}`,
+    mac: l.mac.includes(":") ? l.mac : null, address: hex(l.addr) }).filter(Boolean);
+  const restore = slots.map((s) => `${s.slot}=${s.address}${s.mac ? " " + s.mac : ""}`).join("; ");
+  saveFile(`tuya-mesh-slots-${day}.json`,
+    JSON.stringify({ firmware: FW, saved: `${day} ${p(now.getHours())}:${p(now.getMinutes())}`, slots, restore }, null, 2) + "\n");
+};
+$("drop").onclick = () => {
+  S.online = !S.online; $("drop").textContent = S.online ? "Показать потерю связи" : "Вернуть связь";
+  if (S.online) logGap("связь с платой восстановлена");
+  render();
+};
+$("restart").onclick = () => {
+  $("pause").textContent = "Пауза"; $("drop").textContent = "Показать потерю связи"; fresh();
+};
+fresh(); showTab(hashTab());
+})();
+</script>
