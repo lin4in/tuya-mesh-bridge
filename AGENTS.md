@@ -16,7 +16,10 @@ the ESPHome native API to Sprut.Hub or Home Assistant. No Tuya cloud, no MQTT.
 - `esphome/components/tuya_mesh/tuya_mesh.cpp|h`: ESPHome hub and light output (slots, MAC store, slot commands,
   kelvin mapping, LED). Runs on the ESPHome main loop.
 - `esphome/components/tuya_mesh/__init__.py`, `light/__init__.py`: config schema and sdkconfig options.
-- `tools/*.py`: scripts that talk to the board over the API (`aioesphomeapi`), key from `esphome/secrets.yaml`.
+- Optional web interface (`esphome/web.yaml`, `tuya_mesh: web:`, macro `USE_TUYA_MESH_WEB`): `web_logic.*` (plain
+  C++17, host-tested), `web_hub.cpp` (hub side, main loop), `web.*` (HTTP handlers, httpd task), `web/index.html`.
+- `tools/*.py`: scripts that talk to the board over the API (`aioesphomeapi`), key from `esphome/secrets.yaml`;
+  `tools/web_mock.py` serves the web page without a board.
 
 ## Commands
 
@@ -29,14 +32,18 @@ cd esphome && ../.venv/bin/esphome upload tuya-mesh.yaml --device <host> # OTA f
 .venv/bin/python tools/logcap.py <host> <seconds> <file.log>            # capture logs (reconnects)
 .venv/bin/python tools/states.py <host>                                 # Mesh status, Slots, Provision MAC
 .venv/bin/python tools/lights.py <host> ["Light 2" on|off [kelvin]]     # light states / switch a lamp
-.venv/bin/python tools/slot.py <host> "<slot command>"                  # e.g. "5=0x0028", "free 5"
+.venv/bin/python tools/slot.py <host> "<slot command>"                  # e.g. "5=0x0028", "free 5", "swap 2 5"
+tests/run.sh                                                            # host tests of the web logic + mock contract
+python3 tools/web_mock.py [port]                                        # the web page on made-up lamps (:8099)
 ```
 
 - **Always `compile` before `upload`**: `upload` flashes whatever was built last.
 - Prefer `upload` plus `tools/logcap.py` in the background over `esphome run` / `esphome logs`, which block.
 - Logs printed before the API client connects (boot, the 8 s initial query) are lost; check results through state
   (`tools/states.py`) or trigger the action again while capturing.
-- There are no unit tests. Verification = clean compile + behaviour on the board + the human's eyes on the lamps.
+- Host tests cover only the web page's board-independent logic (`tests/run.sh`). Everything else: verification =
+  clean compile + behaviour on the board + the human's eyes on the lamps.
+- The web page runs on the mock in the browser pane (`tools/web_mock.py`); check it there before flashing.
 
 ## Hard rules
 
@@ -87,13 +94,17 @@ cd esphome && ../.venv/bin/esphome upload tuya-mesh.yaml --device <host> # OTA f
 - Comments explain why (with the observed evidence, e.g. "2026-11-27: with 3 s the window ran out"), not what.
 - User documentation is Russian (README, docs/); code, comments and this file are English.
 - When behaviour changes, update `docs/protocol.md` (protocol facts), `README.md` (user steps, slot commands) and,
-  if entities change, `docs/home-assistant.md`.
+  if entities change, `docs/home-assistant.md`. Also raise `esphome: project: version:` in `tuya-mesh.yaml` (shown on
+  the web page and in the API device info): patch for fixes, minor for new features.
+- The web interface is optional: code only it needs goes under `#ifdef USE_TUYA_MESH_WEB`, and the build without it
+  must behave as before.
 - Keep `README.md` free of personal data (see Hard rules); `TODO.md` is private and git-ignored.
 
 ## Before you finish
 
 1. `esphome compile` passes without new warnings in `tuya_mesh*` (the `send_rel` / `msg_role` deprecation warnings are
-   known).
+   known), both with the web interface and without it (comment out the `packages:` line in `tuya-mesh.yaml`, then
+   restore it and compile again, so that the last build is the usual one). `tests/run.sh` prints `OK`.
 2. If the change affects pairing or control: flashed, log captured, the relevant log lines checked (table in
    docs/protocol.md → «Диагностика»), and the human confirmed what they see.
 3. `git status` shows no secrets, `tuya/`, logs or build output.
