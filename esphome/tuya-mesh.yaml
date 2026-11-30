@@ -10,6 +10,9 @@
 esphome:
   name: tuya-mesh-bridge
   friendly_name: Tuya Mesh Bridge
+  project:                   # shown on the web page and in the API device info; raise it when behaviour changes
+    name: "tuya-mesh.bridge"
+    version: "1.1.0"
 
 esp32:
   board: esp32-s3-devkitc-1
