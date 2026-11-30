@@ -244,8 +244,24 @@ void TuyaMeshHub::slot_command(const std::string &text) {
 
 bool TuyaMeshHub::slot_command_one_(const std::string &cmd, std::string &result) {
   char word[8] = {0};
-  unsigned slot = 0, addr = 0;
+  unsigned slot = 0, addr = 0, other = 0;
   char buf[96];
+  if (sscanf(cmd.c_str(), "%7s %u %u", word, &slot, &other) == 3 && strcmp(word, "swap") == 0) {
+    const bool lights = slot >= 1 && slot <= MAX_SLOTS && other >= 1 && other <= MAX_SLOTS &&
+                        this->lights_[slot - 1] != nullptr && this->lights_[other - 1] != nullptr;
+    if (!lights || !swap_slots(this->table_, this->macs_, slot - 1, other - 1)) {
+      snprintf(buf, sizeof(buf), "cannot swap slots %u and %u", slot, other);
+      result = buf;
+      return false;
+    }
+    this->save_();
+    this->save_macs_();
+    for (unsigned s : {slot, other})
+      if (this->table_.addr[s - 1] != 0) tmesh_core_query(this->table_.addr[s - 1], this->table_.caps[s - 1]);
+    snprintf(buf, sizeof(buf), "swapped slots %u and %u", slot, other);
+    result = buf;
+    return true;
+  }
   if (sscanf(cmd.c_str(), "%7s %u", word, &slot) == 2 && (strcmp(word, "free") == 0 || strcmp(word, "reset") == 0)) {
     if (slot < 1 || slot > MAX_SLOTS || this->table_.addr[slot - 1] == 0) {
       snprintf(buf, sizeof(buf), "slot %u is already free", slot);
@@ -272,7 +288,7 @@ bool TuyaMeshHub::slot_command_one_(const std::string &cmd, std::string &result)
   // N=ADDR [MAC]
   const size_t eq = cmd.find('=');
   if (eq == std::string::npos || sscanf(cmd.substr(0, eq).c_str(), "%u", &slot) != 1) {
-    result = "unknown command '" + cmd + "' (use N=ADDR [MAC], free N, reset N)";
+    result = "unknown command '" + cmd + "' (use N=ADDR [MAC], free N, reset N, swap A B)";
     return false;
   }
   std::string rest = cmd.substr(eq + 1);

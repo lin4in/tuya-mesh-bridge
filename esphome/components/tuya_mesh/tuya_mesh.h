@@ -10,26 +10,10 @@
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
 
+#include "slot_table.h"
 #include "tuya_mesh_core.h"
 
 namespace esphome::tuya_mesh {
-
-static constexpr size_t MAX_SLOTS = 12;
-
-/* Persisted in ESPHome preferences. Trivially copyable on purpose. */
-struct SlotTable {
-  uint32_t magic;
-  uint8_t app_key[16];
-  uint16_t addr[MAX_SLOTS];  // 0 = free slot
-  uint8_t caps[MAX_SLOTS];
-};
-
-/* MAC of the lamp in each slot, kept apart from SlotTable so that the stored table (with the AppKey) keeps its
- * layout. Used to skip lamps that are already paired when their MAC is in the provisioning list again. */
-struct SlotMacs {
-  uint32_t magic;
-  uint8_t mac[MAX_SLOTS][6];  // all zero = not known
-};
 
 class TuyaMeshHub;
 
@@ -81,7 +65,8 @@ class TuyaMeshHub : public Component {
   void cancel_provisioning();
   void forget_slot(uint8_t slot);
   /* "N=ADDR [MAC]" assign (moves the lamp if ADDR is in another slot), "free N" forget (the lamp stays paired, undo
-   * with N=ADDR), "reset N" reset the lamp over the mesh and forget it. Several commands separated by ';'. */
+   * with N=ADDR), "reset N" reset the lamp over the mesh and forget it, "swap A B" exchange two slots (one may be
+   * free). Several commands separated by ';'. */
   void slot_command(const std::string &text);
 
   /* Called by TuyaMeshLight::write_state. */
