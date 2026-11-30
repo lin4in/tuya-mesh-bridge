@@ -67,11 +67,12 @@ void LinkTracker::on_timeout(uint16_t addr, uint32_t now_ms, bool radio_deaf) {
 
 int32_t LinkTracker::answer_age_ms(size_t i, uint32_t now_ms) const {
   if (i >= SLOTS || !this->e_[i].answered) return -1;
-  return static_cast<int32_t>(now_ms - this->e_[i].answer_ms);
+  const int32_t d = static_cast<int32_t>(now_ms - this->e_[i].answer_ms);  // stamped on the Bluetooth task
+  return d < 0 ? 0 : d;
 }
 
 /* -------------------------------------------------------------------- FoundList */
-static bool alive(const Found &f, uint32_t now_ms) { return now_ms - f.seen_ms <= FoundList::TTL_MS; }
+static bool alive(const Found &f, uint32_t now_ms) { return within(now_ms, f.seen_ms, FoundList::TTL_MS + 1); }
 
 void FoundList::seen(const uint8_t mac[6], int8_t rssi, uint32_t now_ms) {
   size_t k = 0;  // drop the expired ones, keeping the order
@@ -87,7 +88,7 @@ void FoundList::seen(const uint8_t mac[6], int8_t rssi, uint32_t now_ms) {
   if (this->n_ == CAP) {
     size_t oldest = 0;
     for (size_t i = 1; i < this->n_; i++)
-      if (now_ms - this->f_[i].seen_ms > now_ms - this->f_[oldest].seen_ms) oldest = i;
+      if (static_cast<int32_t>(this->f_[oldest].seen_ms - this->f_[i].seen_ms) > 0) oldest = i;
     memmove(&this->f_[oldest], &this->f_[oldest + 1], sizeof(Found) * (this->n_ - oldest - 1));
     this->n_--;
   }
@@ -291,6 +292,17 @@ static bool parse_macs(const std::string &s, std::string &out) {
   return n > 0;
 }
 
+// Optional "seen"/"to_seen" field: empty = not sent, "0" = the slot was free, else the lamp address shown.
+static bool parse_seen(const std::string &s, bool &has, uint16_t &out) {
+  has = !s.empty();
+  if (!has) return true;
+  if (s == "0") {
+    out = 0;
+    return true;
+  }
+  return parse_addr(s, out);
+}
+
 bool parse_request(const Param &get, Request &out, std::string &error) {
   static const struct {
     const char *name;
@@ -352,12 +364,23 @@ bool parse_request(const Param &get, Request &out, std::string &error) {
     }
     out.on = on == "1";
   }
+  // What the page showed in the slots: "0" for a free one.
+  if (!parse_seen(get("seen"), out.has_seen, out.seen) || !parse_seen(get("to_seen"), out.has_to_seen, out.to_seen)) {
+    error = "bad seen: a mesh address or 0";
+    return false;
+  }
   return true;
 }
 
 const char *refuse_reason(const Request &r, const uint16_t slot_addr[SLOTS], bool pairing, bool slot_lamp_advertising) {
   if (pairing && r.act != Act::CANCEL) return "pairing is running: wait for it or cancel it";
+  static const char *const STALE = "the slot changed since the page was drawn: check it and try again";
+  if (r.has_seen && r.slot >= 1 && r.slot <= SLOTS && slot_addr[r.slot - 1] != r.seen) return STALE;
+  if (r.has_to_seen && r.to >= 1 && r.to <= SLOTS && slot_addr[r.to - 1] != r.to_seen) return STALE;
   const bool slot_free = r.slot < 1 || r.slot > SLOTS || slot_addr[r.slot - 1] == 0;
+  if (r.act == Act::ASSIGN)
+    for (size_t i = 0; i < SLOTS; i++)
+      if (slot_addr[i] == r.addr) return "this lamp is already in a slot: move it from there";
   switch (r.act) {
     case Act::FREE:
     case Act::RESET:
@@ -387,7 +410,7 @@ static constexpr Blinker::Step::Kind BLINK_STEPS[] = {Blinker::Step::OFF, Blinke
 
 bool Blinker::start(uint8_t slot, uint32_t now_ms) {
   if (slot < 1 || slot > SLOTS || this->b_[slot - 1].active) return false;
-  this->b_[slot - 1] = B{true, 0, now_ms};
+  this->b_[slot - 1] = B{true, 0, now_ms, false, 0};
   return true;
 }
 
@@ -398,10 +421,20 @@ bool Blinker::poll(uint32_t now_ms, Step &out) {
     out.slot = static_cast<uint8_t>(i + 1);
     out.kind = BLINK_STEPS[b.index++];
     b.due_ms += STEP_MS;
-    if (b.index >= sizeof(BLINK_STEPS) / sizeof(BLINK_STEPS[0])) b.active = false;
+    if (out.kind == Step::RESTORE) {
+      b.active = false;
+      b.restored = true;
+      b.restored_ms = now_ms;
+    }
     return true;
   }
   return false;
+}
+
+bool Blinker::holds_reports(uint8_t slot, uint32_t now_ms) const {
+  if (slot < 1 || slot > SLOTS) return false;
+  const B &b = this->b_[slot - 1];
+  return b.active || (b.restored && within(now_ms, b.restored_ms, HOLD_AFTER_MS));
 }
 
 /* ------------------------------------------------------------------------- JSON */
@@ -441,7 +474,13 @@ static std::string num(long long v) { return std::to_string(v); }
 std::string state_json(const Snapshot &s, const LogSlice &log) {
   if (!s.ready) return "{\"ready\":false,\"boot\":" + num(s.boot) + "}";
   std::string o;
-  o.reserve(2048 + log.lines.size() * 96);
+  // One allocation for the whole answer: growing by doubling would hold two copies at once in the board's internal
+  // RAM. 2 KB covers the fixed part (12 slots, counters); each line gets its keys plus some room for escapes.
+  size_t need = 2048 + s.status.size() + s.nodes.size() * 64 + s.found.size() * 80;
+  for (const auto &st : s.steps) need += st.text.size() + 32;
+  for (const auto &r : s.results) need += r.text.size() + 48;
+  for (const auto &l : log.lines) need += l.text.size() + l.text.size() / 8 + 32;
+  o.reserve(need);
   o += "{\"ready\":true,\"boot\":" + num(s.boot) + ",\"heap\":" + num(s.heap_free);
   o += ",\"fw\":{\"version\":" + json_string(s.version) + ",\"built\":" + json_string(s.built) +
        ",\"esphome\":" + json_string(s.esphome) + "}";

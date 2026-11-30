@@ -198,7 +198,7 @@ function schedule(ms) { clearTimeout(timer); if (!document.hidden) timer = setTi
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 
 function take(d) {
-  if (boot !== d.boot) {
+  if (d.boot && boot !== d.boot) {   // 0 is never a real boot id (the board picks a non-zero random one)
     if (boot !== null) {
       gap("плата перезагрузилась");
       boot = d.boot; cursor = 0;
@@ -374,6 +374,8 @@ function choices(d, items) {
 }
 const warnGroups = '<p class="dim">Light N начнёт управлять другой лампой. Проверьте группы и сценарии в Sprut.Hub.</p>';
 const slotOf = (n) => D.slots[n - 1];
+// What this page showed in a slot: the board refuses the action if the slot holds something else by now.
+const seen = (n) => slotOf(n).addr || "0";
 
 const acts = {
   jump(n) {
@@ -381,24 +383,24 @@ const acts = {
     const r = $("row" + n); if (!r) return;
     r.scrollIntoView({ block: "center" }); r.classList.add("flash"); setTimeout(() => r.classList.remove("flash"), 1200);
   },
-  power(n) { const s = slotOf(n); act({ action: "light", slot: n, on: s.on ? 0 : 1 }, `Light ${n}: ${s.on ? "выключить" : "включить"}`); },
-  blink(n) { act({ action: "blink", slot: n }, `Light ${n}: мигнуть`); },
+  power(n) { const s = slotOf(n); act({ action: "light", slot: n, on: s.on ? 0 : 1, seen: seen(n) }, `Light ${n}: ${s.on ? "выключить" : "включить"}`); },
+  blink(n) { act({ action: "blink", slot: n, seen: seen(n) }, `Light ${n}: мигнуть`); },
   menu(n) {
     const s = slotOf(n);
     const d = dialog(`Light ${n} · <span class="mono">${esc(s.mac || s.addr)}</span>`, '<div class="choices"></div>', []);
     choices(d, [
       ["Переместить в другой слот", () => acts.move(n)],
-      ["Освободить слот (лампа останется в сети)", () => act({ action: "free", slot: n }, `Освободить Light ${n}`)],
+      ["Освободить слот (лампа останется в сети)", () => act({ action: "free", slot: n, seen: seen(n) }, `Освободить Light ${n}`)],
       ["Сбросить лампу и освободить слот", () => dialog("Сбросить лампу?",
         "<p>Лампа уйдёт в режим сопряжения. Запись на плате удалится, даже если лампа не ответит: тогда сбросьте её питанием. Если у платы нет ключа этой лампы, слот просто освободится.</p>",
-        [["Сбросить", () => act({ action: "reset", slot: n }, `Сбросить лампу Light ${n}`), "danger"]])],
+        [["Сбросить", () => act({ action: "reset", slot: n, seen: seen(n) }, `Сбросить лампу Light ${n}`), "danger"]])],
     ]);
   },
   move(from) {
     const d = dialog(`Переместить Light ${from}`, warnGroups + '<div class="choices"></div>', []);
     choices(d, D.slots.filter((s) => s.slot !== from).map((s) =>
       [s.addr !== null ? `Light ${s.slot}: поменять местами с ${s.mac ? "…" + s.mac.slice(-5) : s.addr}` : `Light ${s.slot}: свободен`,
-       () => act({ action: "move", slot: from, to: s.slot }, `Light ${from} → Light ${s.slot}`)]));
+       () => act({ action: "move", slot: from, to: s.slot, seen: seen(from), to_seen: s.addr || "0" }, `Light ${from} → Light ${s.slot}`)]));
   },
   assign(n) {
     const d = dialog(`Назначить лампу в Light ${n}`,
@@ -408,15 +410,15 @@ const acts = {
         const a = $("m-addr").value.trim(), m = $("m-mac").value.trim().toUpperCase(), v = parseInt(a.replace(/^0x/i, ""), 16);
         if (!/^(0x)?[0-9a-f]{1,4}$/i.test(a) || v < 2 || v > 0x7FFF) { $("m-err").textContent = "Адрес: от 0x0002 до 0x7FFF"; return false; }
         if (m && !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(m)) { $("m-err").textContent = "MAC: шесть пар через двоеточие"; return false; }
-        const p = { action: "assign", slot: n, addr: a }; if (m) p.mac = m;
+        const p = { action: "assign", slot: n, addr: a, seen: "0" }; if (m) p.mac = m;
         act(p, `Назначить в Light ${n}`);
       }, "primary"]]);
-    choices(d, D.nodes.map((l) => [`${l.mac} · ${l.addr}`, () => act({ action: "assign", slot: n, addr: l.addr, mac: l.mac }, `Назначить в Light ${n}`)]));
+    choices(d, D.nodes.map((l) => [`${l.mac} · ${l.addr}`, () => act({ action: "assign", slot: n, addr: l.addr, mac: l.mac, seen: "0" }, `Назначить в Light ${n}`)]));
   },
   put(addr) {
     const l = D.nodes.find((x) => x.addr === addr); if (!l) return;
     const d = dialog("В какой слот?", `<p class="mono">${esc(l.mac)}</p><div class="choices"></div>`, []);
-    choices(d, freeSlots().map((n) => [`Light ${n}`, () => act({ action: "assign", slot: n, addr: l.addr, mac: l.mac }, `Назначить в Light ${n}`)]));
+    choices(d, freeSlots().map((n) => [`Light ${n}`, () => act({ action: "assign", slot: n, addr: l.addr, mac: l.mac, seen: "0" }, `Назначить в Light ${n}`)]));
   },
   resetNode(addr) {
     const l = D.nodes.find((x) => x.addr === addr); if (!l) return;
@@ -431,7 +433,7 @@ const acts = {
   forget(n) {
     const s = slotOf(n);
     dialog("Забыть лампу?", `<p>Слот ${n} освободится, запись <span class="mono">${esc(s.addr)}</span> удалится. После этого лампу можно привязать заново.</p>`,
-      [["Забыть", () => act({ action: "forget", slot: n }, `Забыть лампу Light ${n}`), "danger"]]);
+      [["Забыть", () => act({ action: "forget", slot: n, seen: seen(n) }, `Забыть лампу Light ${n}`), "danger"]]);
   },
   cancel() { act({ action: "cancel" }, "Отменить привязку"); },
 };

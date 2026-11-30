@@ -13,6 +13,16 @@ namespace esphome::tuya_mesh::weblogic {
 
 static constexpr size_t SLOTS = 12;
 
+/* Times come from millis() on different tasks: a stamp taken on the Bluetooth or HTTP task can be a little newer than
+ * the main loop's "now". Such a stamp counts as "just now" (signed difference), not as 49 days ago. */
+inline uint32_t age_s(uint32_t now_ms, uint32_t then_ms) {
+  const int32_t d = static_cast<int32_t>(now_ms - then_ms);
+  return d < 0 ? 0 : static_cast<uint32_t>(d) / 1000;
+}
+inline bool within(uint32_t now_ms, uint32_t then_ms, uint32_t span_ms) {
+  return static_cast<int32_t>(now_ms - then_ms) < static_cast<int32_t>(span_ms);
+}
+
 enum class Link : uint8_t { CHECKING, OK, LOST };
 
 /* Which lamps answer, while the page is open. The hub asks one lamp at a time (next_due), and the core reports the
@@ -116,6 +126,10 @@ struct Request {
   uint8_t mac[6];
   std::string macs;  // provision: "AA:BB:..,CC:DD:.." (1..8, upper case)
   bool on;
+  /* The address the page showed in `slot` / `to` (0 = free). The action is refused when the slot holds something
+   * else now: the page was drawn before Sprut.Hub or another browser changed it. */
+  bool has_seen, has_to_seen;
+  uint16_t seen, to_seen;
 };
 using Param = std::function<std::string(const char *)>;  // form field, "" when missing
 /* Checks the form fields the action needs; false with an English error for the page. */
@@ -128,6 +142,9 @@ const char *refuse_reason(const Request &r, const uint16_t slot_addr[SLOTS], boo
 class Blinker {
  public:
   static constexpr uint32_t STEP_MS = 1000;
+  /* Lamp reports are held this long after RESTORE: a step's reply still in flight (one try waits up to 1.5 s) would
+   * otherwise land on the light entity. */
+  static constexpr uint32_t HOLD_AFTER_MS = 2000;
   struct Step {
     uint8_t slot;
     enum Kind : uint8_t { OFF, ON, RESTORE } kind;
@@ -135,12 +152,17 @@ class Blinker {
   bool start(uint8_t slot, uint32_t now_ms);  // false: this slot is already blinking
   bool poll(uint32_t now_ms, Step &out);      // one due step per call
   bool active(uint8_t slot) const { return slot >= 1 && slot <= SLOTS && this->b_[slot - 1].active; }
+  /* State reports of this lamp must not reach its light entity now: the blink's own replies would show Sprut.Hub six
+   * switches and make RESTORE send the last step's "on" (an off lamp would stay on). */
+  bool holds_reports(uint8_t slot, uint32_t now_ms) const;
 
  protected:
   struct B {
     bool active;
     uint8_t index;
     uint32_t due_ms;
+    bool restored;
+    uint32_t restored_ms;
   };
   B b_[SLOTS]{};
 };

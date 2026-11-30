@@ -27,6 +27,8 @@ class TuyaMeshWeb : public Component, public AsyncWebHandler {
   static constexpr uint32_t SNAPSHOT_MS = 500;      // state rebuilt this often while open
   static constexpr size_t LOG_BUFFER = 64 * 1024;   // in PSRAM
   static constexpr size_t LOG_PER_ANSWER = 8 * 1024;
+  static constexpr size_t ROOMY_BLOCK = 40 * 1024;          // below this, a quarter of the log lines per answer
+  static constexpr size_t MIN_BLOCK_FOR_STATE = 12 * 1024;  // below this, no state answer (503)
 
   void set_hub(TuyaMeshHub *hub) { this->hub_ = hub; }
   void set_base(web_server_base::WebServerBase *base) { this->base_ = base; }

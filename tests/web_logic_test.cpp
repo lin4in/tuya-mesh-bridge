@@ -129,6 +129,22 @@ static void test_found_forget() {
   CHECK(f.snapshot(100, out) == 1);
 }
 
+// Adverts and answers are stamped on the Bluetooth task; the main loop's "now" can be a few ms older. That must read
+// as "just now", not as an age of 49 days.
+static void test_times_from_other_tasks() {
+  FoundList f;
+  uint8_t a[6] = {0xDC, 0x23, 0x4F, 0x70, 0xA1, 0x10};
+  Found out[FoundList::CAP];
+  f.seen(a, -50, 1000);
+  CHECK(f.snapshot(990, out) == 1 && f.contains(a, 990));
+  CHECK(age_s(990, 1000) == 0 && age_s(3500, 1000) == 2);
+  CHECK(within(990, 1000, 10000) && within(10999, 1000, 10000) && !within(11000, 1000, 10000));
+  LinkTracker t;
+  t.set_slot(0, 0x05);
+  t.on_answer(0x05, 2000);
+  CHECK(t.answer_age_ms(0, 1990) == 0);
+}
+
 static void test_log() {
   static char buf[512];
   LogRing r;
@@ -231,6 +247,46 @@ static void test_refuse() {
   CHECK(!refuse_reason(r, a, false, true));
 }
 
+// The page sends the address it showed in the slot ("seen", 0 = free). If Sprut.Hub or another browser changed the
+// slot meanwhile, "reset 2" must not reset whichever lamp is in slot 2 now.
+static void test_parse_seen() {
+  Request r;
+  std::string e;
+  CHECK(parse_request(params({{"action", "reset"}, {"slot", "2"}, {"seen", "0x0025"}}), r, e) && r.has_seen &&
+        r.seen == 0x25 && !r.has_to_seen);
+  CHECK(parse_request(params({{"action", "move"}, {"slot", "2"}, {"to", "5"}, {"seen", "0x25"}, {"to_seen", "0"}}), r, e) &&
+        r.has_to_seen && r.to_seen == 0);
+  CHECK(parse_request(params({{"action", "free"}, {"slot", "2"}}), r, e) && !r.has_seen);
+  CHECK(!parse_request(params({{"action", "free"}, {"slot", "2"}, {"seen", "zz"}}), r, e) && !e.empty());
+  CHECK(!parse_request(params({{"action", "move"}, {"slot", "2"}, {"to", "5"}, {"to_seen", "0x9000"}}), r, e));
+}
+
+static void test_refuse_stale() {
+  uint16_t a[12] = {0x05, 0x25};
+  Request r{};
+  r.act = Act::RESET;
+  r.slot = 2;
+  r.has_seen = true;
+  r.seen = 0x28;
+  CHECK(refuse_reason(r, a, false, false));  // another lamp is in slot 2 now
+  r.seen = 0x25;
+  CHECK(!refuse_reason(r, a, false, false));
+  r.act = Act::MOVE;
+  r.to = 3;
+  r.has_to_seen = true;
+  r.to_seen = 0x30;  // the page showed a lamp in slot 3, it is free now
+  CHECK(refuse_reason(r, a, false, false));
+  r.to_seen = 0;
+  CHECK(!refuse_reason(r, a, false, false));
+  Request s{};
+  s.act = Act::ASSIGN;
+  s.slot = 3;
+  s.addr = 0x05;  // that lamp is in slot 1: "assign" would move it silently
+  CHECK(refuse_reason(s, a, false, false));
+  s.addr = 0x29;
+  CHECK(!refuse_reason(s, a, false, false));
+}
+
 static void test_blink() {
   Blinker b;
   Blinker::Step s;
@@ -242,6 +298,20 @@ static void test_blink() {
     CHECK(!b.poll(i * 1000 + 500, s));
   }
   CHECK(!b.active(2));
+}
+
+// The lamp acks every blink step; were those acks applied to the light entity, Sprut.Hub would see six switches and
+// RESTORE would read the last step's "on" back. Reports are held while blinking and shortly after RESTORE.
+static void test_blink_holds_reports() {
+  Blinker b;
+  Blinker::Step s;
+  CHECK(!b.holds_reports(3, 0));
+  b.start(3, 0);
+  CHECK(b.holds_reports(3, 0) && !b.holds_reports(2, 0));
+  for (uint32_t i = 0; i < 7; i++) b.poll(i * 1000, s);  // RESTORE goes out at 6000
+  CHECK(!b.active(3) && b.holds_reports(3, 6000 + Blinker::HOLD_AFTER_MS - 1) &&
+        !b.holds_reports(3, 6000 + Blinker::HOLD_AFTER_MS));
+  CHECK(b.start(3, 9000) && b.holds_reports(3, 9000));
 }
 
 static void test_json() {
@@ -293,7 +363,10 @@ int main(int argc, char **argv) {
   }
   test_parse();
   test_refuse();
+  test_parse_seen();
+  test_refuse_stale();
   test_blink();
+  test_blink_holds_reports();
   test_json();
   test_swap();
   test_link();
@@ -301,6 +374,7 @@ int main(int argc, char **argv) {
   test_link_deaf_radio();
   test_found();
   test_found_forget();
+  test_times_from_other_tasks();
   test_log();
   test_log_unattached();
   std::puts("OK");

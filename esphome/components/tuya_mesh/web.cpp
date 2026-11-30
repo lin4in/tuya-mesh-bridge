@@ -19,6 +19,8 @@ void TuyaMeshWeb::setup() {
   do {
     this->boot_ = esp_random();
   } while (this->boot_ == 0);
+  // Every answer carries the real boot id, also before the first snapshot: a 0 there made the page report a reboot.
+  this->snapshot_.boot = this->boot_;
   // Log lines go to PSRAM; without it the page works, only without logs.
   RAMAllocator<char> alloc(RAMAllocator<char>::ALLOC_EXTERNAL);
   char *buf = alloc.allocate(LOG_BUFFER);
@@ -52,12 +54,15 @@ void TuyaMeshWeb::on_log_(uint8_t level, const char *message, size_t len) {
 
 void TuyaMeshWeb::loop() {
   const uint32_t now = millis();
-  const bool open = this->polled_ && now - this->last_poll_ms_ < OPEN_FOR_MS;
+  const bool open = this->polled_ && weblogic::within(now, this->last_poll_ms_, OPEN_FOR_MS);  // stamped on the HTTP task
   if (open != this->open_) {
     {
       LockGuard g(this->lock_);
       this->ring_.clear();  // lines are kept only while someone looks
-      if (!open) this->snapshot_ = weblogic::Snapshot{};
+      if (!open) {
+        this->snapshot_ = weblogic::Snapshot{};
+        this->snapshot_.boot = this->boot_;
+      }
     }
     this->open_ = open;
     this->hub_->web_set_open(open);
@@ -96,24 +101,34 @@ void TuyaMeshWeb::handleRequest(AsyncWebServerRequest *request) {
   }
 }
 
+static void send_error(AsyncWebServerRequest *request, int code, const std::string &text) {
+  const std::string body = "{\"error\":" + weblogic::json_string(text) + "}";
+  request->send(code, "application/json", body.c_str());
+}
+
 void TuyaMeshWeb::handle_state_(AsyncWebServerRequest *request) {
   this->last_poll_ms_ = millis();
   this->polled_ = true;
+  // The answer is built in internal RAM (no PSRAM malloc in this build). A failed allocation would abort the board,
+  // so with little contiguous RAM left the page gets fewer log lines, or a retry later.
+  const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+  if (largest < MIN_BLOCK_FOR_STATE) {
+    send_error(request, 503, "the board is short of memory, try again");
+    return;
+  }
+  const size_t log_bytes = largest < ROOMY_BLOCK ? LOG_PER_ANSWER / 4 : LOG_PER_ANSWER;
   const std::string after_s = request->arg("after");
   const uint32_t after = static_cast<uint32_t>(strtoul(after_s.c_str(), nullptr, 10));
   std::string body;
   {
     LockGuard g(this->lock_);
-    body = weblogic::state_json(this->snapshot_, this->ring_.read(after, LOG_PER_ANSWER));
+    body = weblogic::state_json(this->snapshot_, this->ring_.read(after, log_bytes));
   }
-  auto *res = request->beginResponse(200, "application/json", body);
+  // Sent straight from `body` (the std::string overload would copy it once more).
+  auto *res = request->beginResponse(200, "application/json", reinterpret_cast<const uint8_t *>(body.data()),
+                                     body.size());
   res->addHeader("Cache-Control", "no-store");
   request->send(res);
-}
-
-static void send_error(AsyncWebServerRequest *request, int code, const std::string &text) {
-  const std::string body = "{\"error\":" + weblogic::json_string(text) + "}";
-  request->send(code, "application/json", body.c_str());
 }
 
 void TuyaMeshWeb::handle_action_(AsyncWebServerRequest *request) {

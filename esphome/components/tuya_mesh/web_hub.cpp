@@ -120,7 +120,7 @@ void TuyaMeshHub::web_tick(uint32_t now_ms) {
     this->links_.set_slot(i, addr);
     if (addr == 0) continue;
     uint8_t mac[6];
-    const bool quiet = (this->cmd_seen_ & (1u << i)) && now_ms - this->cmd_ms_[i] < QUIET_AFTER_CMD_MS;
+    const bool quiet = (this->cmd_seen_ & (1u << i)) && weblogic::within(now_ms, this->cmd_ms_[i], QUIET_AFTER_CMD_MS);
     if (!tmesh_core_node_mac(addr, mac) || tmesh_core_cmd_busy(addr) || quiet || this->blinker_.active(i + 1))
       blocked |= 1u << i;
   }
@@ -170,6 +170,11 @@ void TuyaMeshHub::web_action(uint32_t id, const weblogic::Request &r) {
       text = ok ? "pairing cancelled" : "pairing was not running";
       break;
     case Act::ASSIGN:
+      if (this->lights_[r.slot - 1] == nullptr) {  // as the "N=ADDR" slot command checks
+        ok = false;
+        text = "no light entity for this slot";
+        break;
+      }
       this->assign_slot_(r.slot, r.addr, r.has_mac ? r.mac : nullptr, text);
       slots_changed = true;
       break;
@@ -293,7 +298,7 @@ void TuyaMeshHub::web_snapshot(weblogic::Snapshot &out, uint32_t now_ms) {
     weblogic::FoundView fv{};
     memcpy(fv.mac, found[i].mac, 6);
     fv.rssi = found[i].rssi;
-    fv.age_s = (now_ms - found[i].seen_ms) / 1000;
+    fv.age_s = weblogic::age_s(now_ms, found[i].seen_ms);
     fv.slot = static_cast<uint8_t>(this->slot_for_mac_(found[i].mac) + 1);
     out.found.push_back(fv);
   }

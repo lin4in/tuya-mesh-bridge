@@ -564,6 +564,10 @@ void TuyaMeshHub::state_cb_(uint16_t addr, int on, int lightness, int kelvin, vo
   self->defer([self, addr, on, lightness, kelvin]() {
     const int idx = self->slot_for_addr_(addr);
     if (idx < 0 || self->lights_[idx] == nullptr) return;
+#ifdef USE_TUYA_MESH_WEB
+    // "Blink" from the web page: the lamp's replies to the blink steps must not reach Sprut.Hub (see Blinker).
+    if (self->blinker_.holds_reports(static_cast<uint8_t>(idx + 1), millis())) return;
+#endif
     TuyaMeshLight *light = self->lights_[idx];
     int k = kelvin;  // CTL temperature from the lamp -> the light's kelvin scale (see send())
     uint16_t lo, hi;

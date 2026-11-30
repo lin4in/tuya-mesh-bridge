@@ -44,9 +44,10 @@ TuyaMeshWeb = tuya_mesh_ns.class_("TuyaMeshWeb", cg.Component)
 
 
 def _consume_web_sockets(config):
-    # Short page requests: two open browsers and an action at the same time (the listening socket is counted by
-    # web_server_base).
-    socket.consume_sockets(3, "tuya_mesh_web")(config)
+    # Browsers keep their connections open (keep-alive) and httpd allows up to 7, so reserve as many as ESPHome's own
+    # web_server does: too few would leave Sprut.Hub's API reconnect without a socket. The listening socket is counted
+    # by web_server_base.
+    socket.consume_sockets(5, "tuya_mesh_web")(config)
     return config
 
 

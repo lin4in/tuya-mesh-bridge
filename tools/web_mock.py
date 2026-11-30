@@ -2,7 +2,8 @@
 Usage: python3 tools/web_mock.py [port]        (default 8099), then open http://localhost:8099/
 Serves esphome/components/tuya_mesh/web/index.html as it is on disk (no login), /api/state and /api/action with
 made-up lamps (example MACs only). Pairing is sped up to seconds.
-Switch the mock with GET /mock/<mode>: normal, notready, offline, reboot (once), dropped (once), reset.
+Switch the mock with GET /mock/<mode>: normal, notready, offline, reboot (once), dropped (once), reset,
+zeroboot (once: the answer an earlier board build gave right after the page was opened, {"ready":false,"boot":0}).
 The JSON shape must match the board's: tests/contract_test.py compares state(0) with state_json."""
 import json
 import pathlib
@@ -31,6 +32,7 @@ class Mock:
         self.boot = random.randint(1, 2**31)
         self.mode = "normal"
         self.drop_once = False
+        self.zero_boot_once = False
         self.status = "provisioner enabled err=0"
         self.slots = [None] * 12
 
@@ -153,6 +155,9 @@ class Mock:
     def state(self, after):
         with LOCK:
             self.tick()
+            if self.zero_boot_once:
+                self.zero_boot_once = False
+                return {"ready": False, "boot": 0}
             if self.mode == "notready":
                 return {"ready": False, "boot": self.boot}
             now = time.monotonic()
@@ -221,19 +226,35 @@ class Mock:
                 return 400, {"error": "bad MAC list: 1 to 8 MACs"}
             if a == "light" and form.get("on") not in ("0", "1"):
                 return 400, {"error": "on must be 0 or 1"}
+
+            def seen_arg(name):  # what the page showed in a slot, 0 = free
+                v = form.get(name, "")
+                if not v:
+                    return None
+                m = re.fullmatch(r"(0[xX])?([0-9A-Fa-f]{1,4})", v)
+                return int(m.group(2), 16) if m and (v == "0" or 2 <= int(m.group(2), 16) <= 0x7FFF) else -1
+
+            seen, to_seen = seen_arg("seen"), seen_arg("to_seen")
+            if -1 in (seen, to_seen):
+                return 400, {"error": "bad seen: a mesh address or 0"}
             if self.job["active"] and a != "cancel":
                 return 409, {"error": "pairing is running: wait for it or cancel it"}
             if self.mode == "offline":
                 return 503, {"error": "offline"}
             rid = self.next_id = getattr(self, "next_id", 0) + 1
-            self.pending.append((time.monotonic() + 0.3, lambda: self.apply(rid, a, slot, to, addr, mac, macs, form)))
+            self.pending.append((time.monotonic() + 0.3, lambda: self.apply(rid, a, slot, to, addr, mac, macs, form, seen, to_seen)))
             return 200, {"id": rid}
 
-    def apply(self, rid, a, slot, to, addr, mac, macs, form):
+    def apply(self, rid, a, slot, to, addr, mac, macs, form, seen=None, to_seen=None):
         s = self.slots[slot - 1] if slot else None
         in_slot = any(x and x["addr"] == addr for x in self.slots)
+        cur = lambda n: self.slots[n - 1]["addr"] if self.slots[n - 1] else 0
         refuse = None
-        if a in ("free", "reset", "forget", "light", "blink", "move") and s is None:
+        if (seen is not None and slot and cur(slot) != seen) or (to_seen is not None and to and cur(to) != to_seen):
+            refuse = "the slot changed since the page was drawn: check it and try again"
+        elif a == "assign" and in_slot:
+            refuse = "this lamp is already in a slot: move it from there"
+        elif a in ("free", "reset", "forget", "light", "blink", "move") and s is None:
             refuse = "the slot is free"
         elif a == "assign" and s is not None:
             refuse = "the slot is taken: free it or move its lamp first"
@@ -340,10 +361,12 @@ class Handler(BaseHTTPRequestHandler):
                     MOCK.add_log(3, "[I][app:100]: ESPHome version 2026.10.2 (the board restarted)")
                 elif mode == "dropped":
                     MOCK.drop_once = True
+                elif mode == "zeroboot":
+                    MOCK.zero_boot_once = True
                 elif mode in ("normal", "notready", "offline"):
                     MOCK.mode = mode
                 else:
-                    return self.send(404, b"modes: normal notready offline reboot dropped reset", "text/plain")
+                    return self.send(404, b"modes: normal notready offline reboot dropped zeroboot reset", "text/plain")
             return self.send(200, f"mock: {mode}".encode(), "text/plain")
         self.send(404, b"not found", "text/plain")
 
