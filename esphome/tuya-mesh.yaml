@@ -31,6 +31,9 @@ external_components:
       type: local
       path: components
 
+# Web interface (web.yaml). Comment out this line to build without it.
+packages: {web: !include web.yaml}
+
 logger:
   level: DEBUG
   hardware_uart: USB_SERIAL_JTAG   # logs over the native USB port

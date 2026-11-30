@@ -1,0 +1,7 @@
+# Web interface of the bridge: http://tuya-mesh-bridge.local/ (login "admin", password web_password in secrets.yaml).
+# Included from tuya-mesh.yaml (packages:). To build without it, comment out that line; web_password is then unused.
+tuya_mesh:
+  web:
+    port: 80
+    username: admin
+    password: !secret web_password
