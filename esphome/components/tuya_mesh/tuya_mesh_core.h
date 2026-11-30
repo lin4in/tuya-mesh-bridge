@@ -10,7 +10,10 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+
+#include "esphome/core/defines.h" /* USE_TUYA_MESH_WEB: the tuya_mesh "web:" option */
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +62,48 @@ int tmesh_core_node_reset(uint16_t addr);
  * without an entry). Its device key is unknown, so it cannot be configured or reset over the mesh. 0 = done or
  * already there. */
 int tmesh_core_restore_node(uint16_t addr, const uint8_t mac[6]);
+
+#ifdef USE_TUYA_MESH_WEB
+/* ------------------------------------------------------------ for the web page */
+#define TMESH_MAX_NODES 12 /* CONFIG_BLE_MESH_MAX_PROV_NODES (__init__.py) */
+
+typedef enum {
+  TMESH_OBS_FOUND,   /* mac + rssi: an advert of a lamp in pairing mode (every advert, not thinned out) */
+  TMESH_OBS_ANSWER,  /* addr: a message from the lamp (reply, publication or vendor message) */
+  TMESH_OBS_TIMEOUT, /* addr: a state query got no reply; radio_deaf: a proxy connect was under way meanwhile */
+} tmesh_obs_t;
+typedef struct {
+  tmesh_obs_t kind;
+  uint16_t addr;
+  uint8_t mac[6];
+  int8_t rssi;
+  bool radio_deaf;
+} tmesh_observation_t;
+/* Called on the Bluetooth task. */
+typedef void (*tmesh_observer_cb_t)(const tmesh_observation_t *o, void *ctx);
+/* NULL turns the observations off (the page is closed). */
+void tmesh_core_set_observer(tmesh_observer_cb_t cb, void *ctx);
+
+typedef struct {
+  uint16_t addr;
+  uint8_t mac[6];
+  bool has_key; /* the board has the lamp's device key (configuration and reset over the mesh possible) */
+} tmesh_node_info_t;
+/* The provisioner's node table, up to max entries; returns how many were written. */
+size_t tmesh_core_nodes(tmesh_node_info_t *out, size_t max);
+/* Delete a node record only (the lamp keeps its keys; the hub never calls this for a node in a slot). It is also
+ * forgotten as configured or given up, so pairing that lamp again works. Returns the stack's error code. */
+int tmesh_core_node_delete(uint16_t addr);
+/* A command chain or a reset to this lamp is under way. */
+bool tmesh_core_cmd_busy(uint16_t addr);
+
+typedef struct {
+  bool active;
+  uint8_t index, total, ok, failed;
+} tmesh_progress_t;
+/* The provisioning queue. */
+void tmesh_core_progress(tmesh_progress_t *out);
+#endif
 
 #ifdef __cplusplus
 }

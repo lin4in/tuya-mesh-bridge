@@ -39,6 +39,10 @@ static const char *TAG = "tuya_mesh_core";
 #define TLOGW(fmt, ...) TLOG(W, fmt, ##__VA_ARGS__)
 #define TLOGE(fmt, ...) TLOG(E, fmt, ##__VA_ARGS__)
 
+/* The provisioner's node table (esp_ble_mesh_provisioner_get_node_table_entry) has this many entries. Deleting a node
+ * leaves a NULL gap until the next boot, so scans cover the whole table, not just the first "node count" entries. */
+#define NODE_TABLE_LEN CONFIG_BLE_MESH_MAX_PROV_NODES
+
 #define CID_ESP 0x02E5
 #define NET_IDX 0x0000
 #define APP_IDX 0x0000
@@ -81,6 +85,34 @@ static void status(const char *fmt, ...) {
   TLOGI("%s", buf);
   emit(TMESH_EV_STATUS, 0, 0, buf);
 }
+
+#ifdef USE_TUYA_MESH_WEB
+/* Observations for the web page (which lamps answer, which are in pairing mode); off while the page is closed. */
+static tmesh_observer_cb_t g_obs_cb;
+static void *g_obs_ctx;
+static bool radio_deaf(void);
+
+void tmesh_core_set_observer(tmesh_observer_cb_t cb, void *ctx) {
+  g_obs_ctx = ctx;
+  g_obs_cb = cb;
+}
+
+static void observe(tmesh_obs_t kind, uint16_t addr, const uint8_t *mac, int8_t rssi) {
+  const tmesh_observer_cb_t cb = g_obs_cb;
+  if (cb == NULL) return;
+  tmesh_observation_t o;
+  memset(&o, 0, sizeof(o));
+  o.kind = kind;
+  o.addr = addr;
+  if (mac != NULL) memcpy(o.mac, mac, 6);
+  o.rssi = rssi;
+  o.radio_deaf = kind == TMESH_OBS_TIMEOUT && radio_deaf();
+  cb(&o, g_obs_ctx);
+}
+#define OBSERVE(kind, addr, mac, rssi) observe((kind), (addr), (mac), (rssi))
+#else
+#define OBSERVE(kind, addr, mac, rssi) ((void) 0)
+#endif
 
 /* ------------------------------------------------------------ mesh objects */
 /* Our own messages go out 5 times (4 retransmissions): the new lamps miss many single sends. */
@@ -295,6 +327,7 @@ static void tuya_model_cb(esp_ble_mesh_model_cb_event_t event, esp_ble_mesh_mode
     const esp_ble_mesh_msg_ctx_t *ctx = param->model_operation.ctx;
     const uint8_t *m = param->model_operation.msg;
     const uint16_t len = param->model_operation.length;
+    OBSERVE(TMESH_OBS_ANSWER, ctx->addr, NULL, 0);
     char hex[24 * 3 + 1];
     size_t n = 0;
     hex[0] = 0;
@@ -542,6 +575,7 @@ int tmesh_core_set(uint16_t addr, uint8_t caps, bool on, uint16_t lightness, uin
 #define RANGE_N 16
 static struct {
   uint16_t addr, lo, hi;
+  uint8_t sent; /* range queries sent (limited with the web page, see range_query) */
   bool asked, known;
 } g_range[RANGE_N];
 
@@ -568,12 +602,18 @@ bool tmesh_core_ctl_range(uint16_t addr, uint16_t *lo, uint16_t *hi) {
 static void range_query(uint16_t addr) {
   const int i = range_idx(addr, true);
   if (i < 0 || g_range[i].asked) return;
+#ifdef USE_TUYA_MESH_WEB
+  /* The lamps have never answered this (2026-11-27), and with the web page asking every lamp for its state a range
+   * query after each reply would double the traffic: two queries sent per lamp and boot are enough. */
+  if (g_range[i].sent >= 2) return;
+#endif
   g_range[i].asked = true;
   esp_ble_mesh_client_common_param_t c;
   esp_ble_mesh_light_client_get_state_t g = {0};
   fill_common(&c, M_CTL, ESP_BLE_MESH_MODEL_OP_LIGHT_CTL_TEMPERATURE_RANGE_GET, addr, true);
   const int e = esp_ble_mesh_light_client_get_state(&c, &g);
   if (e) g_range[i].asked = false; /* e.g. busy with a command: ask after the next CTL Get */
+  else if (g_range[i].sent < 255) g_range[i].sent++;
   TLOGI("ctl range query -> 0x%04X err=%d", (unsigned) addr, e);
 }
 
@@ -851,9 +891,8 @@ int tmesh_core_node_reset(uint16_t addr) {
 }
 
 bool tmesh_core_node_mac(uint16_t addr, uint8_t mac[6]) {
-  const uint16_t n = esp_ble_mesh_provisioner_get_prov_node_count();
   const esp_ble_mesh_node_t **t = esp_ble_mesh_provisioner_get_node_table_entry();
-  for (uint16_t i = 0; t != NULL && i < n; i++)
+  for (uint16_t i = 0; t != NULL && i < NODE_TABLE_LEN; i++)
     if (t[i] != NULL && t[i]->unicast_addr == addr) {
       memcpy(mac, t[i]->dev_uuid, 6); /* Tuya: the MAC is the first 6 bytes of the UUID */
       return true;
@@ -967,11 +1006,14 @@ static void generic_client_cb(esp_ble_mesh_generic_client_cb_event_t event, esp_
                                                                    : SEQ_EV_OK);
   if (event == ESP_BLE_MESH_GENERIC_CLIENT_TIMEOUT_EVT) {
     TLOGW("generic timeout 0x%04X", param->params->ctx.addr);
+    if (param->params->opcode == ESP_BLE_MESH_MODEL_OP_GEN_ONOFF_GET)
+      OBSERVE(TMESH_OBS_TIMEOUT, param->params->ctx.addr, NULL, 0);
     return;
   }
   if (event != ESP_BLE_MESH_GENERIC_CLIENT_SET_STATE_EVT && event != ESP_BLE_MESH_GENERIC_CLIENT_GET_STATE_EVT &&
       event != ESP_BLE_MESH_GENERIC_CLIENT_PUBLISH_EVT)
     return;
+  if (param->error_code == 0) OBSERVE(TMESH_OBS_ANSWER, param->params->ctx.addr, NULL, 0);
   uint32_t op = param->params->opcode;
   TLOGI("onoff status: present=%u", (unsigned) param->status_cb.onoff_status.present_onoff);
   if (op == ESP_BLE_MESH_MODEL_OP_GEN_ONOFF_SET || op == ESP_BLE_MESH_MODEL_OP_GEN_ONOFF_GET ||
@@ -996,6 +1038,8 @@ static void light_client_cb(esp_ble_mesh_light_client_cb_event_t event, esp_ble_
       const int i = range_idx(addr, false);
       if (i >= 0) g_range[i].asked = false;
     }
+    if (op == ESP_BLE_MESH_MODEL_OP_LIGHT_LIGHTNESS_GET || op == ESP_BLE_MESH_MODEL_OP_LIGHT_CTL_GET)
+      OBSERVE(TMESH_OBS_TIMEOUT, addr, NULL, 0);
     return;
   }
   if (event != ESP_BLE_MESH_LIGHT_CLIENT_SET_STATE_EVT && event != ESP_BLE_MESH_LIGHT_CLIENT_GET_STATE_EVT &&
@@ -1008,6 +1052,7 @@ static void light_client_cb(esp_ble_mesh_light_client_cb_event_t event, esp_ble_
     }
     return;
   }
+  OBSERVE(TMESH_OBS_ANSWER, addr, NULL, 0);
   if (op == ESP_BLE_MESH_MODEL_OP_LIGHT_CTL_TEMPERATURE_RANGE_GET) {
     const esp_ble_mesh_light_ctl_temperature_range_status_cb_t *r = &param->status_cb.ctl_temperature_range_status;
     TLOGI("ctl range 0x%04X: status=%u min=%u max=%u", (unsigned) addr, (unsigned) r->status_code,
@@ -1064,6 +1109,16 @@ static void bind_local_models(void) {
 /* Tuya lamps are reached over a GATT proxy connection: after PB-GATT provisioning the link is closed,
  * so the ESP connects to the lamp's Mesh Proxy service and sends the configuration through it. */
 static bool g_proxy_connecting, cfg_wait_proxy;
+static int64_t g_proxy_change_us; /* last start or end of a connect attempt */
+static void proxy_connecting(bool v) {
+  g_proxy_connecting = v;
+  g_proxy_change_us = esp_timer_get_time();
+}
+#ifdef USE_TUYA_MESH_WEB
+/* While a proxy connect is in progress the stack hears no ADV replies (docs/protocol.md), so a query that timed out
+ * around such an attempt says nothing about the lamp. 2 s covers the 1.5 s reply timeout of a query. */
+static bool radio_deaf(void) { return g_proxy_connecting || esp_timer_get_time() - g_proxy_change_us < 2000000LL; }
+#endif
 static uint8_t g_proxy_handle;
 static uint8_t g_proxy_mac[6]; /* BD address of the connected proxy */
 static esp_timer_handle_t g_proxy_guard;
@@ -1080,9 +1135,8 @@ static void proxy_guard_cb(void *arg) {
 
 static bool resume_pending_config(void) {
   if (cfg_wait_proxy || cfg_step != CFG_IDLE) return false;
-  const uint16_t n = esp_ble_mesh_provisioner_get_prov_node_count();
   const esp_ble_mesh_node_t **t = esp_ble_mesh_provisioner_get_node_table_entry();
-  for (uint16_t i = 0; t != NULL && i < n; i++) {
+  for (uint16_t i = 0; t != NULL && i < NODE_TABLE_LEN; i++) {
     if (t[i] == NULL) continue;
     const uint16_t a = t[i]->unicast_addr;
     if (addr_in(g_known, g_known_n, a) || addr_in(g_skip, g_skip_n, a)) continue;
@@ -1251,7 +1305,7 @@ static void act_cb(void *arg) {
   int64_t now = esp_timer_get_time();
   if (g_proxy_connecting && now - g_connecting_since_us > 32000000LL) {
     TLOGI("proxy: connect attempt timed out");
-    g_proxy_connecting = false;
+    proxy_connecting(false);
   }
   /* No proxy connect while lamps are being provisioned: while a connection is being made the ESP hears nothing on
    * the advertising bearer (seen in the logs: the lamp's answers stop at the moment a connect starts, for up to
@@ -1265,19 +1319,19 @@ static void act_cb(void *arg) {
    * configured lamps in turn. Nodes that were given up on are left alone. */
   const esp_ble_mesh_node_t *nd = NULL;
   if (g_q_wait_cfg) { /* the lamp being configured: only its own proxy will do */
-    for (uint16_t k = 0; k < cnt; k++)
+    for (uint16_t k = 0; k < NODE_TABLE_LEN; k++)
       if (nt[k] != NULL && nt[k]->unicast_addr == cfg_addr) nd = nt[k];
     if (nd == NULL) return;
   }
-  for (int k = (int) cnt - 1; k >= 0 && nd == NULL && !g_q_wait_cfg && now < g_pending_until_us; k--) /* newest first */
+  for (int k = NODE_TABLE_LEN - 1; k >= 0 && nd == NULL && !g_q_wait_cfg && now < g_pending_until_us; k--) /* newest first */
     if (nt[k] != NULL && !addr_in(g_known, g_known_n, nt[k]->unicast_addr) && !addr_in(g_skip, g_skip_n, nt[k]->unicast_addr))
       nd = nt[k];
   if (nd == NULL && !g_q_wait_cfg) {
-    for (uint16_t k = 0; k < cnt; k++) {
-      const esp_ble_mesh_node_t *c = nt[(g_act_i + k) % cnt];
+    for (uint16_t k = 0; k < NODE_TABLE_LEN; k++) {
+      const esp_ble_mesh_node_t *c = nt[(g_act_i + k) % NODE_TABLE_LEN];
       if (c != NULL && addr_in(g_known, g_known_n, c->unicast_addr)) {
         nd = c;
-        g_act_i = (g_act_i + k) % cnt;
+        g_act_i = (g_act_i + k) % NODE_TABLE_LEN;
         break;
       }
     }
@@ -1299,13 +1353,13 @@ static void act_cb(void *arg) {
   uint8_t mac[6];
   memcpy(mac, nd->dev_uuid, 6);
   uint8_t type = 0; /* public: Tuya lamps connect with this; the other type only leaves a stale attempt behind */
-  g_proxy_connecting = true;
+  proxy_connecting(true);
   g_connecting_since_us = now;
   int e = esp_ble_mesh_proxy_client_connect(mac, type, NET_IDX);
   TLOGI("proxy: active connect to node 0x%04X mac=%02X:%02X:%02X:%02X:%02X:%02X type=%u uuid=%02x%02x%02x%02x%02x%02x%02x%02x err=%d",
         (unsigned) nd->unicast_addr, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], (unsigned) type, nd->dev_uuid[0],
         nd->dev_uuid[1], nd->dev_uuid[2], nd->dev_uuid[3], nd->dev_uuid[4], nd->dev_uuid[5], nd->dev_uuid[6], nd->dev_uuid[7], e);
-  if (e) g_proxy_connecting = false;
+  if (e) proxy_connecting(false);
   g_act_i++;
 }
 
@@ -1342,21 +1396,21 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
       if (g_proxy_conn || g_proxy_connecting) break;
       if (g_prov_busy && esp_timer_get_time() < g_want_deadline_us) break;
       const uint8_t *a = param->proxy_client_recv_adv_pkt.addr;
-      g_proxy_connecting = true;
+      proxy_connecting(true);
       int e = esp_ble_mesh_proxy_client_connect(param->proxy_client_recv_adv_pkt.addr,
                                                 param->proxy_client_recv_adv_pkt.addr_type,
                                                 param->proxy_client_recv_adv_pkt.net_idx);
       TLOGI("proxy: connecting to %02X:%02X:%02X:%02X:%02X:%02X err=%d", a[0], a[1], a[2], a[3], a[4], a[5], e);
-      if (e) g_proxy_connecting = false;
+      if (e) proxy_connecting(false);
       break;
     }
     case ESP_BLE_MESH_PROXY_CLIENT_CONNECT_COMP_EVT:
       TLOGI("proxy: connect complete err=%d", param->proxy_client_connect_comp.err_code);
-      if (param->proxy_client_connect_comp.err_code) g_proxy_connecting = false;
+      if (param->proxy_client_connect_comp.err_code) proxy_connecting(false);
       break;
     case ESP_BLE_MESH_PROXY_CLIENT_CONNECTED_EVT: {
       g_proxy_conn = true;
-      g_proxy_connecting = false;
+      proxy_connecting(false);
       g_proxy_handle = param->proxy_client_connected.conn_handle;
       memcpy(g_proxy_mac, param->proxy_client_connected.addr, 6);
       status("proxy connected handle=%u", (unsigned) g_proxy_handle);
@@ -1384,7 +1438,7 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
     case ESP_BLE_MESH_PROXY_CLIENT_DISCONNECTED_EVT:
       TLOGI("proxy: disconnected reason=%d", (int) param->proxy_client_disconnected.reason);
       g_proxy_conn = false;
-      g_proxy_connecting = false;
+      proxy_connecting(false);
       break;
     case ESP_BLE_MESH_PROVISIONER_PROV_ENABLE_COMP_EVT:
       status("provisioner enabled err=%d", param->provisioner_prov_enable_comp.err_code);
@@ -1393,7 +1447,7 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
         const uint16_t cnt = esp_ble_mesh_provisioner_get_prov_node_count();
         const esp_ble_mesh_node_t **nt = esp_ble_mesh_provisioner_get_node_table_entry();
         TLOGI("node table: %u nodes", (unsigned) cnt);
-        for (uint16_t i = 0; nt != NULL && i < cnt; i++)
+        for (uint16_t i = 0; nt != NULL && i < NODE_TABLE_LEN; i++)
           if (nt[i] != NULL)
             TLOGI("node[%u]: addr=0x%04X elements=%u dev_uuid=%02x%02x%02x%02x%02x%02x...", (unsigned) i, (unsigned) nt[i]->unicast_addr,
                   (unsigned) nt[i]->element_num, nt[i]->dev_uuid[0], nt[i]->dev_uuid[1], nt[i]->dev_uuid[2], nt[i]->dev_uuid[3],
@@ -1413,6 +1467,7 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
       static uint8_t last_mac[6];
       static int64_t last_us;
       int64_t now = esp_timer_get_time();
+      OBSERVE(TMESH_OBS_FOUND, 0, mac, param->provisioner_recv_unprov_adv_pkt.rssi);
       if (memcmp(mac, last_mac, 6) != 0 || now - last_us > 30000000LL) {
         memcpy(last_mac, mac, 6);
         last_us = now;
@@ -1465,7 +1520,7 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
         esp_timer_stop(g_q_timer);
         g_prov_busy = true; /* no adv-triggered proxy connections; the active connect goes to this node */
         /* A connect attempt left over from before the queue (to a node that went away) must not hold us up. */
-        if (!g_proxy_conn) g_proxy_connecting = false;
+        if (!g_proxy_conn) proxy_connecting(false);
         /* configured over the advertising bearer; no proxy connect until the queue is done (act_cb) */
       }
       /* Start at once: the lamp allows 30 s for the configuration and a proxy connection takes 5-25 s (or never comes).
@@ -1492,13 +1547,12 @@ int tmesh_core_provision_list(const uint8_t macs[][6], int n, uint32_t window_ms
     /* A node left over from an earlier failed attempt with the same lamp would confuse the new one: drop it. A lamp
      * that was configured (it has a slot) is never dropped: it is left out of the queue instead. 2026-11-28: the
      * MACs of three working lamps left in the field deleted them and freed their slots. */
-    const uint16_t cnt = esp_ble_mesh_provisioner_get_prov_node_count();
     const esp_ble_mesh_node_t **nt = esp_ble_mesh_provisioner_get_node_table_entry();
     uint16_t del[8];
     int nd = 0;
     for (int i = 0; i < n; i++) {
       bool paired = false;
-      for (uint16_t k = 0; nt != NULL && k < cnt; k++) {
+      for (uint16_t k = 0; nt != NULL && k < NODE_TABLE_LEN; k++) {
         if (nt[k] == NULL || memcmp(nt[k]->dev_uuid, macs[i], 6) != 0) continue;
         if (addr_in(g_known, g_known_n, nt[k]->unicast_addr)) {
           paired = true;
@@ -1549,6 +1603,52 @@ void tmesh_core_cancel(void) {
   if (g_q_timer != NULL) esp_timer_stop(g_q_timer);
   status("provisioning cancelled");
 }
+
+#ifdef USE_TUYA_MESH_WEB
+_Static_assert(TMESH_MAX_NODES == CONFIG_BLE_MESH_MAX_PROV_NODES, "TMESH_MAX_NODES must match the stack's node table");
+
+size_t tmesh_core_nodes(tmesh_node_info_t *out, size_t max) {
+  const uint16_t cnt = esp_ble_mesh_provisioner_get_prov_node_count();
+  const esp_ble_mesh_node_t **nt = esp_ble_mesh_provisioner_get_node_table_entry();
+  size_t k = 0;
+  /* the table has CONFIG_BLE_MESH_MAX_PROV_NODES entries, with gaps; cnt counts the used ones */
+  for (uint16_t i = 0; nt != NULL && i < NODE_TABLE_LEN && k < cnt && k < max; i++) {
+    if (nt[i] == NULL) continue;
+    out[k].addr = nt[i]->unicast_addr;
+    memcpy(out[k].mac, nt[i]->dev_uuid, 6); /* Tuya: the MAC is the first 6 bytes of the UUID */
+    out[k].has_key = devkey_known(nt[i]);
+    k++;
+  }
+  return k;
+}
+
+static void addr_drop(uint16_t *a, int *n, uint16_t v) {
+  for (int i = 0; i < *n; i++)
+    if (a[i] == v) {
+      a[i] = a[--*n];
+      return;
+    }
+}
+
+int tmesh_core_node_delete(uint16_t addr) {
+  const int e = esp_ble_mesh_provisioner_delete_node_with_addr(addr);
+  /* Pairing the same lamp again must configure it from scratch and not skip it as already done. */
+  addr_drop(g_known, &g_known_n, addr);
+  addr_drop(g_skip, &g_skip_n, addr);
+  status("node 0x%04X deleted from the board err=%d", (unsigned) addr, e);
+  return e;
+}
+
+bool tmesh_core_cmd_busy(uint16_t addr) { return seq_busy(addr) || (g_reset_addr != 0 && g_reset_addr == addr); }
+
+void tmesh_core_progress(tmesh_progress_t *out) {
+  out->active = g_q_active;
+  out->index = (uint8_t) g_q_i;
+  out->total = (uint8_t) g_q_n;
+  out->ok = (uint8_t) g_q_ok;
+  out->failed = (uint8_t) g_q_fail;
+}
+#endif
 
 int tmesh_core_init(const uint8_t app_key[16], tmesh_event_cb_t ev_cb, tmesh_state_cb_t state_cb, void *ctx) {
   memcpy(g_app_key, app_key, 16);
