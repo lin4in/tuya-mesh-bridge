@@ -13,6 +13,13 @@
 #include "slot_table.h"
 #include "tuya_mesh_core.h"
 
+#ifdef USE_TUYA_MESH_WEB
+#include <vector>
+
+#include "esphome/core/helpers.h"
+#include "web_logic.h"
+#endif
+
 namespace esphome::tuya_mesh {
 
 class TuyaMeshHub;
@@ -35,6 +42,13 @@ class TuyaMeshLight : public light::LightOutput {
 
   /* Called on the main loop. -1 = not reported. */
   void apply_mesh_state(int on, int lightness, int kelvin);
+
+#ifdef USE_TUYA_MESH_WEB
+  /* On/off from the web page, through the light entity so that Sprut.Hub sees the change. */
+  void web_set(bool on);
+  /* The entity's state (what "blink" goes back to). False before the entity is set up. */
+  bool web_values(bool &on, float &brightness, float &kelvin) const;
+#endif
 
  protected:
   TuyaMeshHub *hub_{nullptr};
@@ -72,6 +86,14 @@ class TuyaMeshHub : public Component {
   /* Called by TuyaMeshLight::write_state. */
   void send(uint8_t slot, bool on, float brightness, float kelvin);
 
+#ifdef USE_TUYA_MESH_WEB
+  /* For the web page (web_hub.cpp); all on the main loop. Open = the page asked for the state in the last 10 s. */
+  void web_set_open(bool open);
+  void web_tick(uint32_t now_ms);  // lamp queries while the page is open; "blink" steps always
+  void web_action(uint32_t id, const weblogic::Request &r);
+  void web_snapshot(weblogic::Snapshot &out, uint32_t now_ms);
+#endif
+
  protected:
   static void event_cb_(tmesh_event_t ev, uint16_t addr, uint8_t caps, const char *text, void *ctx);
   static void state_cb_(uint16_t addr, int on, int lightness, int kelvin, void *ctx);
@@ -101,6 +123,26 @@ class TuyaMeshHub : public Component {
   float led_brightness_{0.08f};
   LedMode led_mode_{LedMode::OFF};
   bool prov_done_{false};  // "provisioned unicast" seen in this window: later link-close codes are normal
+
+#ifdef USE_TUYA_MESH_WEB
+  static void observer_cb_(const tmesh_observation_t *o, void *ctx);  // Bluetooth task
+  void web_status_(const std::string &s);
+  void web_result_(uint32_t id, bool ok, const std::string &text);
+  void blink_step_(const weblogic::Blinker::Step &st);
+
+  bool web_open_{false};
+  weblogic::LinkTracker links_;
+  weblogic::FoundList found_;  // written on the Bluetooth task: under found_lock_
+  Mutex found_lock_;
+  weblogic::Blinker blinker_;
+  std::vector<weblogic::StepView> steps_;      // status lines since the page was opened, last 20
+  std::vector<weblogic::ResultView> results_;  // outcomes of page actions, last 8
+  uint32_t step_id_{0};
+  std::string last_status_;
+  uint32_t cmd_ms_[MAX_SLOTS]{};  // last command to each slot: no state query right after it
+  uint16_t cmd_seen_{0};          // bit per slot: cmd_ms_ is set
+  bool job_shown_{false}, job_cancelled_{false};
+#endif
 };
 
 }  // namespace esphome::tuya_mesh

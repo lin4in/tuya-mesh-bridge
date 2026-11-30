@@ -387,6 +387,9 @@ void TuyaMeshHub::save_() { this->pref_.save(&this->table_); }
 void TuyaMeshHub::publish_status_(const std::string &s) {
   if (this->status_sensor_ != nullptr) this->status_sensor_->publish_state(s);
   this->led_on_status_(s);
+#ifdef USE_TUYA_MESH_WEB
+  this->web_status_(s);
+#endif
 }
 
 int TuyaMeshHub::slot_for_addr_(uint16_t addr) const {
@@ -494,6 +497,10 @@ void TuyaMeshHub::send(uint8_t slot, bool on, float brightness, float kelvin) {
   const uint16_t k = static_cast<uint16_t>(std::lround(lo + f * (hi - lo)));
   ESP_LOGD(TAG, "slot %u: %.0f K -> CTL %u (range %u..%u)", slot, kelvin, k, lo, hi);
   tmesh_core_set(addr, this->table_.caps[slot - 1], on, lightness, k);
+#ifdef USE_TUYA_MESH_WEB
+  this->cmd_ms_[slot - 1] = millis();
+  this->cmd_seen_ |= 1u << (slot - 1);
+#endif
 }
 
 void TuyaMeshHub::on_node_ready_(uint16_t addr, uint8_t caps) {
