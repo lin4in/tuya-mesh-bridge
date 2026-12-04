@@ -84,8 +84,9 @@ void TuyaMeshWeb::loop() {
 
 /* ---------------------------------------------------------------- HTTP task */
 void TuyaMeshWeb::handleRequest(AsyncWebServerRequest *request) {
-  char url_buf[AsyncWebServerRequest::URL_BUF_SIZE];
-  const StringRef url = request->url_to(url_buf);
+  // Not on the stack: 2026-12-04 the httpd task (4512 bytes) had only 928 bytes left at its deepest with Digest auth
+  // and a state answer. httpd serves one request at a time, so one buffer is enough.
+  const StringRef url = request->url_to(this->url_buf_);
   const bool get = request->method() == HTTP_GET, post = request->method() == HTTP_POST;
   if (get && url == "/") {
     auto *res = request->beginResponse(200, "text/html; charset=utf-8", this->page_, this->page_size_);

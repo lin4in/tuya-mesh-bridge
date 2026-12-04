@@ -28,6 +28,7 @@
 #include "esp_ble_mesh_networking_api.h"
 #include "esp_ble_mesh_provisioning_api.h"
 #include "esp_ble_mesh_proxy_api.h"
+#include "rpl.h" /* bt_mesh_rpl_reset_single(): ESP-IDF internal, like pvnr_mgmt.h */
 
 static const char *TAG = "tuya_mesh_core";
 
@@ -667,6 +668,14 @@ static bool addr_in(const uint16_t *a, int n, uint16_t v) {
     if (a[i] == v) return true;
   return false;
 }
+/* Forget the replay protection entries of a node's addresses. 2026-12-04: a lamp paired as 0x0034 had every reply
+ * dropped ("BLE_MESH: Replay, Src 0x0034 ... Seq 0x006184") because the replay list already held a higher sequence
+ * number for that address; Tuya lamps keep their sequence counter through a reset. A freshly paired or never
+ * configured node has nothing to protect yet. */
+static void rpl_forget(uint16_t addr, uint8_t elements) {
+  for (uint8_t i = 0; i < elements; i++) bt_mesh_rpl_reset_single(addr + i, true);
+}
+
 static void mark_known(uint16_t v) {
   if (!addr_in(g_known, g_known_n, v) && g_known_n < (int) (sizeof(g_known) / sizeof(g_known[0]))) g_known[g_known_n++] = v;
 }
@@ -1072,13 +1081,16 @@ static void light_client_cb(esp_ble_mesh_light_client_cb_event_t event, esp_ble_
   if (!seq_busy(addr)) range_query(addr);
   TLOGI("light status: lightness=%u ctl_lightness=%u ctl_temp=%u", (unsigned) param->status_cb.lightness_status.present_lightness,
         (unsigned) param->status_cb.ctl_status.present_ctl_lightness, (unsigned) param->status_cb.ctl_status.present_ctl_temperature);
+  /* Only a Set (sent to switch the lamp on) or a zero lightness says on/off. 2026-12-04: an off type-B lamp answered
+   * Light CTL Get with its last lightness (62848), which showed it as on in Sprut.Hub. Its on/off comes from OnOff. */
+  const bool is_set = event == ESP_BLE_MESH_LIGHT_CLIENT_SET_STATE_EVT;
   if (op == ESP_BLE_MESH_MODEL_OP_LIGHT_LIGHTNESS_SET || op == ESP_BLE_MESH_MODEL_OP_LIGHT_LIGHTNESS_GET) {
     int v = param->status_cb.lightness_status.present_lightness;
-    if (g_state_cb) g_state_cb(addr, v > 0, v, -1, g_ctx);
+    if (g_state_cb) g_state_cb(addr, v == 0 ? 0 : is_set ? 1 : -1, v, -1, g_ctx);
   } else if (op == ESP_BLE_MESH_MODEL_OP_LIGHT_CTL_SET || op == ESP_BLE_MESH_MODEL_OP_LIGHT_CTL_GET) {
     int v = param->status_cb.ctl_status.present_ctl_lightness;
     int k = param->status_cb.ctl_status.present_ctl_temperature;
-    if (g_state_cb) g_state_cb(addr, v > 0, v, k, g_ctx);
+    if (g_state_cb) g_state_cb(addr, v == 0 ? 0 : is_set ? 1 : -1, v, k, g_ctx);
   }
 }
 
@@ -1122,6 +1134,26 @@ static bool radio_deaf(void) { return g_proxy_connecting || esp_timer_get_time()
 static uint8_t g_proxy_handle;
 static uint8_t g_proxy_mac[6]; /* BD address of the connected proxy */
 static esp_timer_handle_t g_proxy_guard;
+
+/* A link that answers no filter status is not a mesh proxy. 2026-12-04: the board connected to a lamp during its
+ * reset power cycles and kept the link for minutes after the lamp had reset; a connected lamp sends no pairing adverts,
+ * so it could not be found or paired until "Start provisioning" dropped the link. Healthy lamps answer in ~0.5 s. */
+static esp_timer_handle_t g_filter_timer;
+static void filter_timeout_cb(void *arg) {
+  (void) arg;
+  if (!g_proxy_conn) return;
+  status("proxy %02X:%02X:%02X:%02X:%02X:%02X gave no filter status: link dropped", g_proxy_mac[0], g_proxy_mac[1],
+         g_proxy_mac[2], g_proxy_mac[3], g_proxy_mac[4], g_proxy_mac[5]);
+  esp_ble_mesh_proxy_client_disconnect(g_proxy_handle);
+}
+static void filter_timer_start(void) {
+  if (g_filter_timer == NULL) {
+    const esp_timer_create_args_t a = {.callback = filter_timeout_cb, .name = "proxy_filter"};
+    if (esp_timer_create(&a, &g_filter_timer) != ESP_OK) return;
+  }
+  esp_timer_stop(g_filter_timer);
+  esp_timer_start_once(g_filter_timer, 5 * 1000000LL);
+}
 
 static void proxy_guard_cb(void *arg) {
   (void) arg;
@@ -1414,6 +1446,7 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
       g_proxy_handle = param->proxy_client_connected.conn_handle;
       memcpy(g_proxy_mac, param->proxy_client_connected.addr, 6);
       status("proxy connected handle=%u", (unsigned) g_proxy_handle);
+      filter_timer_start();
       /* Blacklist filter = accept everything, so replies addressed to us are forwarded. */
       int e = esp_ble_mesh_proxy_client_set_filter_type(g_proxy_handle, param->proxy_client_connected.net_idx,
                                                         PROXY_FILTER_BLACKLIST);
@@ -1428,6 +1461,7 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
     }
     case ESP_BLE_MESH_PROXY_CLIENT_RECV_FILTER_STATUS_EVT:
       TLOGI("proxy: filter status received");
+      if (g_filter_timer != NULL) esp_timer_stop(g_filter_timer);
       if (cfg_wait_proxy) {
         cfg_wait_proxy = false;
         cfg_start();
@@ -1454,6 +1488,14 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
                   nt[i]->dev_uuid[4], nt[i]->dev_uuid[5]);
       }
       log_netkey_fingerprint();
+      {
+        const esp_ble_mesh_node_t **nt = esp_ble_mesh_provisioner_get_node_table_entry();
+        for (uint16_t i = 0; nt != NULL && i < NODE_TABLE_LEN; i++)
+          if (nt[i] != NULL && !addr_in(g_known, g_known_n, nt[i]->unicast_addr)) {
+            TLOGI("node 0x%04X is not configured yet: replay list entries cleared", (unsigned) nt[i]->unicast_addr);
+            rpl_forget(nt[i]->unicast_addr, nt[i]->element_num);
+          }
+      }
       if (esp_ble_mesh_provisioner_add_local_app_key(g_app_key, NET_IDX, APP_IDX) != ESP_OK) {
         bind_local_models(); /* key already present (restored from NVS) */
       }
@@ -1506,6 +1548,7 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_par
       break;
     case ESP_BLE_MESH_PROVISIONER_PROV_COMPLETE_EVT: {
       cfg_addr = param->provisioner_prov_complete.unicast_addr;
+      rpl_forget(cfg_addr, param->provisioner_prov_complete.element_num);
       g_pending_until_us = esp_timer_get_time() + 5 * 60 * 1000000LL;
       status("provisioned unicast 0x%04X elements=%d", cfg_addr, param->provisioner_prov_complete.element_num);
       recent_add(param->provisioner_prov_complete.device_uuid); /* Tuya: the MAC is the first 6 bytes of the UUID */

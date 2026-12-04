@@ -116,6 +116,10 @@ async def to_code(config):
     for option, value in options.items():
         add_idf_sdkconfig_option(option, value)
     add_idf_sdkconfig_option("CONFIG_BLE_MESH_MAX_PROV_NODES", 12)  # TMESH_MAX_NODES in tuya_mesh_core.h
+    # Replay protection list: one entry per source address that sends to the board. The default 10 was full with 10
+    # lamps, and every message of an 11th lamp was dropped as a replay ("BLE_MESH: RPLFull", 2026-12-04). 12 lamps,
+    # type A lamps have 6 elements.
+    add_idf_sdkconfig_option("CONFIG_BLE_MESH_CRPL", 72)
     # Default 1: a Tuya time push (segmented) would collide with an AppKey Add or another push.
     add_idf_sdkconfig_option("CONFIG_BLE_MESH_TX_SEG_MSG_COUNT", 4)
     add_idf_sdkconfig_option("CONFIG_BLE_MESH_RX_SEG_MSG_COUNT", 4)

@@ -164,6 +164,13 @@ void TuyaMeshHub::setup() {
     this->publish_slots_();
     for (size_t i = 0; i < MAX_SLOTS; i++)
       if (this->table_.addr[i] != 0) tmesh_core_query(this->table_.addr[i], this->table_.caps[i]);
+    // The CTL answer gives brightness and colour but not on/off (see light_client_cb): ask that separately, after the
+    // CTL replies (one message per lamp at a time).
+    this->set_timeout("initial-onoff", 3000, [this]() {
+      for (size_t i = 0; i < MAX_SLOTS; i++)
+        if (this->table_.addr[i] != 0 && (this->table_.caps[i] & TMESH_CAP_ONOFF))
+          tmesh_core_query(this->table_.addr[i], TMESH_CAP_ONOFF);
+    });
   });
 }
 
@@ -479,7 +486,7 @@ void TuyaMeshHub::forget_slot(uint8_t slot) {
   ESP_LOGI(TAG, "slot %u forgotten (the physical light keeps its mesh keys until reset)", slot);
 }
 
-void TuyaMeshHub::send(uint8_t slot, bool on, float brightness, float kelvin) {
+void TuyaMeshHub::send(uint8_t slot, bool on, float brightness, float kelvin, bool onoff_only) {
   if (!this->ready_ || slot < 1 || slot > MAX_SLOTS) return;
   const uint16_t addr = this->table_.addr[slot - 1];
   if (addr == 0) {
@@ -496,7 +503,8 @@ void TuyaMeshHub::send(uint8_t slot, bool on, float brightness, float kelvin) {
   const float f = (std::clamp(kelvin, warm, cold) - warm) / (cold - warm);
   const uint16_t k = static_cast<uint16_t>(std::lround(lo + f * (hi - lo)));
   ESP_LOGD(TAG, "slot %u: %.0f K -> CTL %u (range %u..%u)", slot, kelvin, k, lo, hi);
-  tmesh_core_set(addr, this->table_.caps[slot - 1], on, lightness, k);
+  const uint8_t caps = this->table_.caps[slot - 1];
+  tmesh_core_set(addr, onoff_only && (caps & TMESH_CAP_ONOFF) ? TMESH_CAP_ONOFF : caps, on, lightness, k);
 #ifdef USE_TUYA_MESH_WEB
   this->cmd_ms_[slot - 1] = millis();
   this->cmd_seen_ |= 1u << (slot - 1);

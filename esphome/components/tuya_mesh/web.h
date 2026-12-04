@@ -69,6 +69,7 @@ class TuyaMeshWeb : public Component, public AsyncWebHandler {
   bool snapshot_due_{false};
   uint32_t snapshot_ms_{0};
   uint32_t boot_{0};
+  char url_buf_[AsyncWebServerRequest::URL_BUF_SIZE];  // HTTP task only
 };
 
 }  // namespace esphome::tuya_mesh

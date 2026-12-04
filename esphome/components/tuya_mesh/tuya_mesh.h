@@ -84,7 +84,8 @@ class TuyaMeshHub : public Component {
   void slot_command(const std::string &text);
 
   /* Called by TuyaMeshLight::write_state. */
-  void send(uint8_t slot, bool on, float brightness, float kelvin);
+  /* onoff_only: Generic OnOff Set alone, no Lightness / CTL steps (used by "blink"). */
+  void send(uint8_t slot, bool on, float brightness, float kelvin, bool onoff_only = false);
 
 #ifdef USE_TUYA_MESH_WEB
   /* For the web page (web_hub.cpp); all on the main loop. Open = the page asked for the state in the last 10 s. */

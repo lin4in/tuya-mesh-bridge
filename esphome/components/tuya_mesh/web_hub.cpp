@@ -103,8 +103,10 @@ void TuyaMeshHub::blink_step_(const Blinker::Step &st) {
   if (brightness <= 0.0f) brightness = 1.0f;
   // Straight to the lamp, not through the entity: Sprut.Hub keeps the light's own state. RESTORE sends that state
   // as it is now, so a command from Sprut.Hub during the blink wins.
+  // The on/off steps are OnOff Set alone: 2026-12-04 a CTL Temperature Set of the last "on" step went unanswered,
+  // reached the lamp after RESTORE's "off" and switched it back on (Tuya lamps turn on with it).
   if (st.kind == Blinker::Step::RESTORE) this->send(st.slot, on, brightness, kelvin);
-  else this->send(st.slot, st.kind == Blinker::Step::ON, brightness, kelvin);
+  else this->send(st.slot, st.kind == Blinker::Step::ON, brightness, kelvin, true);
 }
 
 void TuyaMeshHub::web_tick(uint32_t now_ms) {
@@ -129,7 +131,8 @@ void TuyaMeshHub::web_tick(uint32_t now_ms) {
   if (i < 0) return;
   // Counted as sent even if the stack refuses it (busy): no timeout follows then, so it is not a miss, and the
   // one-a-second pace holds.
-  tmesh_core_query(this->table_.addr[i], this->table_.caps[i]);
+  // OnOff Get: its answer is the lamp's real on/off (a CTL Get answer carries the last lightness also when off).
+  tmesh_core_query(this->table_.addr[i], this->table_.caps[i] & TMESH_CAP_ONOFF ? TMESH_CAP_ONOFF : this->table_.caps[i]);
   this->links_.on_sent(static_cast<size_t>(i), now_ms);
 }
 
